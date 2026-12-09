@@ -29,6 +29,22 @@ inline constexpr auto chromaticity_scale_factor = 0.00002;
 inline constexpr auto high_luminance_scale_factor = 1.0;
 inline constexpr auto low_luminance_scale_factor = 0.0001;
 
+// What each Magewell family can do, use these rather than testing for a particular device type.
+// Pro: frames are stored on the card and copied (and converted) to the host on request.
+// Eco: PCIe like Pro, but the card writes each frame into host buffers queued in advance.
+// USB: the card is driven through Magewell's USB (DirectShow) layer.
+
+// Pro only: on card frame store so MWStartVideoCapture, MWPinVideoBuffer, MWGetVideoFrameInfo, pipelined capture
+constexpr bool hasOnCardFrameStore(device_type t) { return t == MW_PRO; }
+// MWGetDeviceTime
+constexpr bool hasDeviceClock(device_type t) { return t == MW_PRO || t == MW_ECO; }
+// MWStartAudioCapture / MWCaptureAudioFrame
+constexpr bool usesProAudio(device_type t) { return t == MW_PRO || t == MW_ECO; }
+// PCIe link details, bandwidth and MWGetTemperature
+constexpr bool isPcie(device_type t) { return t == MW_PRO || t == MW_ECO; }
+// MWUSB* format, settings, temperature and fan APIs
+constexpr bool isUsb(device_type t) { return t == MW_USB_PLUS || t == MW_USB_PRO; }
+
 inline constexpr int bitDepthCount = 3;
 inline constexpr int subsamplingCount = 4;
 
@@ -74,9 +90,25 @@ const pixel_format_alternatives usbPlusPixelFormatAlternatives = {
 	{NV12, {UYVY, YUY2, BGR24}},
 };
 
+// Eco starts from the Pro table, these replace any format the card refuses to start a capture in. Bit depth is kept
+// where possible, a format the pin converts on the CPU (UYVY, YUY2, Y210) is preferred to losing chroma resolution.
+const pixel_format_alternatives ecoPixelFormatAlternatives = {
+	{BGR24, {NV16, UYVY, YUY2, NV12}},
+	{BGR10, {P210, Y210, P010, BGR24}},
+	{NV16, {UYVY, YUY2, NV12}},
+	{P210, {Y210, P010, NV16, UYVY}},
+	{AYUV, {BGR24, NV16, UYVY, YUY2, NV12}},
+	{NV12, {NV16, UYVY, YUY2}},
+	{P010, {P210, Y210, NV12}},
+};
+
+// every format an Eco card is asked whether it can capture
+const std::vector<pixel_format> ecoCandidateFormats{BGR24, BGR10, NV16, AYUV, NV12, P210, P010, UYVY, YUY2, Y210};
+
 const std::map<device_type, pixel_format_alternatives> formatAlternativesByDeviceType = {
 	{MW_USB_PLUS, usbPlusPixelFormatAlternatives},
-	{MW_USB_PRO, usbProPixelFormatAlternatives}
+	{MW_USB_PRO, usbProPixelFormatAlternatives},
+	{MW_ECO, ecoPixelFormatAlternatives}
 };
 
 // What to capture instead, in order of preference, when a format needs more bandwidth than the link provides. Chroma
@@ -89,8 +121,10 @@ const pixel_format_alternatives proBandwidthFallbacks = {
 	{NV16, {NV12}},
 };
 
-// the first of the preferred format and its fallbacks that fits in the bandwidth, the last fallback if none do
-inline pixel_format fitToBandwidth(const pixel_format& preferred, int cx, int cy, double fps, double bandwidth)
+// the first of the preferred format and its fallbacks that fits in the bandwidth, the last fallback if none do. A
+// fallback whose fourcc is not in supported is skipped, an empty supported means every format can be captured.
+inline pixel_format fitToBandwidth(const pixel_format& preferred, int cx, int cy, double fps, double bandwidth,
+                                   const std::vector<DWORD>& supported = {})
 {
 	if (bandwidth <= 0.0 || fps <= 0.0 || captureBytesPerSecond(preferred, cx, cy, fps) <= bandwidth)
 	{
@@ -101,28 +135,40 @@ inline pixel_format fitToBandwidth(const pixel_format& preferred, int cx, int cy
 	{
 		return preferred;
 	}
+	auto isSupported = [&supported](const pixel_format& f)
+	{
+		return supported.empty() || std::ranges::find(supported, f.fourcc) != supported.end();
+	};
+	const pixel_format* last = nullptr;
 	for (const auto& fallback : fallbacks->second)
 	{
+		if (!isSupported(fallback))
+		{
+			continue;
+		}
 		if (captureBytesPerSecond(fallback, cx, cy, fps) <= bandwidth)
 		{
 			return fallback;
 		}
+		last = &fallback;
 	}
-	return fallbacks->second.back();
+	return last ? *last : preferred;
 }
 
 inline pixel_format_by_bit_depth_subsampling generatePixelFormatMatrix(device_type deviceType,
                                                                        const std::vector<DWORD>& fourccs)
 {
-	if (deviceType == MW_PRO)
+	// Pro captures anything, Eco does not document which formats it can capture so an empty list means unknown
+	if (deviceType == MW_PRO || (deviceType == MW_ECO && fourccs.empty()))
 	{
 		return proPixelFormats;
 	}
 
-	pixel_format_alternatives alternatives = deviceType == MW_USB_PRO
-		                                         ? usbProPixelFormatAlternatives
-		                                         : usbPlusPixelFormatAlternatives;
-	pixel_format_by_bit_depth_subsampling proposed = deviceType == MW_USB_PRO ? usbProPixelFormats : usbPlusPixelFormats;
+	pixel_format_by_bit_depth_subsampling proposed = deviceType == MW_ECO
+		                                                 ? proPixelFormats
+		                                                 : deviceType == MW_USB_PRO
+		                                                 ? usbProPixelFormats
+		                                                 : usbPlusPixelFormats;
 
 
 	auto formatExists = [&, fourccs](DWORD target) { return std::ranges::find(fourccs, target) != fourccs.end(); };
@@ -324,11 +370,14 @@ struct captured_frame
 	uint8_t* data;
 	uint64_t length;
 	uint64_t ts;
+	// the allocated size of data
+	uint64_t capacity;
 
 	void reset(uint64_t newSize)
 	{
-		delete data;
+		delete[] data;
 		data = new uint8_t[newSize];
+		capacity = newSize;
 		length = 0LL;
 		ts = 0LL;
 	}

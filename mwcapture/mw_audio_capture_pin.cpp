@@ -229,8 +229,7 @@ HRESULT magewell_audio_capture_pin::OnThreadCreate()
 	LoadSignal(&hChannel);
 	mFilter->OnAudioSignalLoaded(&mAudioSignal);
 
-	auto deviceType = mFilter->GetDeviceType();
-	if (deviceType == MW_PRO)
+	if (usesProAudio(mFilter->GetDeviceType()))
 	{
 		if (MWStartAudioCapture(hChannel) != MW_SUCCEEDED)
 		{
@@ -459,7 +458,7 @@ HRESULT magewell_audio_capture_pin::DoChangeMediaType(const CMediaType* pmt, con
 	if (retVal == S_OK)
 	{
 		mAudioFormat = *newAudioFormat;
-		if (mFilter->GetDeviceType() != MW_PRO)
+		if (!usesProAudio(mFilter->GetDeviceType()))
 		{
 			mAudioCapture = std::make_unique<audio_capture>(this, mFilter->GetChannelHandle());
 		}
@@ -472,7 +471,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
                                                       REFERENCE_TIME* pEndTime, DWORD dwFlags)
 {
 	auto hChannel = mFilter->GetChannelHandle();
-	auto proDevice = mFilter->GetDeviceType() == MW_PRO;
+	auto proDevice = usesProAudio(mFilter->GetDeviceType());
 	auto hasFrame = false;
 	auto retVal = S_FALSE;
 	int64_t now;
@@ -921,7 +920,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 		mDataBurstPayloadSize = 0;
 		ResizeMetrics(mCompressedAudioRefreshRate);
 	}
-	else if (mFilter->GetDeviceType() != MW_PRO)
+	else if (!usesProAudio(mFilter->GetDeviceType()))
 	{
 		samplesCaptured = mFrameBufferLen / (mAudioFormat.inputChannelCount * mAudioFormat.bitDepthInBytes);
 		ResizeMetrics(static_cast<double>(mAudioFormat.fs) / samplesCaptured);
@@ -1063,7 +1062,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	RecordLatency();
 
 	#ifndef NO_LOGGING
-	bool isPro = mFilter->GetDeviceType() == MW_PRO;
+	bool isPro = usesProAudio(mFilter->GetDeviceType());
 	if (!mLoggedLatencyHeader)
 	{
 		mLoggedLatencyHeader = true;
@@ -1138,8 +1137,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 
 void magewell_audio_capture_pin::StopCapture()
 {
-	auto deviceType = mFilter->GetDeviceType();
-	if (deviceType == MW_PRO)
+	if (usesProAudio(mFilter->GetDeviceType()))
 	{
 		MWStopAudioCapture(mFilter->GetChannelHandle());
 	}
@@ -1420,7 +1418,7 @@ void magewell_audio_capture_pin::LoadFormat(audio_format* audioFormat, const aud
 	auto audioIn = *audioSignal;
 	auto currentChannelAlloc = audioFormat->channelAllocation;
 	auto currentChannelMask = audioFormat->channelValidityMask;
-	if (mFilter->GetDeviceType() != MW_PRO)
+	if (!usesProAudio(mFilter->GetDeviceType()))
 	{
 		audioFormat->fs = 48000;
 	}

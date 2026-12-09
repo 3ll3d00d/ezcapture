@@ -81,6 +81,375 @@ magewell_video_capture_pin::video_capture::~video_capture()
 }
 
 //////////////////////////////////////////////////////////////////////////
+//  magewell_video_capture_pin::eco_video_capture
+//////////////////////////////////////////////////////////////////////////
+magewell_video_capture_pin::eco_video_capture::eco_video_capture(magewell_video_capture_pin* pin, HCHANNEL hChannel) :
+	pin(pin),
+	mLogData(pin->mLogData),
+	mChannel(hChannel)
+{
+	// the DV tunnel is captured exactly as sent and decoded on the CPU, not captured in the output format
+	const auto& vf = pin->mVideoFormat;
+	const auto& captureFormat = vf.dvTunnel ? vf.dvCaptureFormat : pin->mSignalledFormat;
+	DWORD stride;
+	DWORD imageSize;
+	captureFormat.GetImageDimensions(vf.cx, vf.cy, &stride, &imageSize);
+
+	// colour conversion is set for the channel rather than per frame, an RGB fourcc must be asked for in RGB even when
+	// the signal is YCbCr and the DV tunnel must be captured with no conversion at all
+	MWCAP_VIDEO_ECO_CAPTURE_SETTINGS settings{};
+	if (MW_SUCCEEDED != MWGetVideoEcoCaptureSettings(hChannel, &settings))
+	{
+		settings.sContrast = 100;
+		settings.sBrightness = 0;
+		settings.sSaturation = 100;
+		settings.sHue = 0;
+	}
+	if (vf.dvTunnel)
+	{
+		settings.colorFormat = static_cast<MWCAP_VIDEO_COLOR_FORMAT>(pin->mVideoSignal.signalStatus.colorFormat);
+		settings.quantRange = static_cast<MWCAP_VIDEO_QUANTIZATION_RANGE>(pin->mVideoSignal.signalStatus.quantRange);
+		settings.satRange = static_cast<MWCAP_VIDEO_SATURATION_RANGE>(pin->mVideoSignal.signalStatus.satRange);
+	}
+	else
+	{
+		settings.colorFormat = captureFormat.GetBiCompression() == BI_RGB
+			                       ? MWCAP_VIDEO_COLOR_FORMAT_RGB
+			                       : static_cast<MWCAP_VIDEO_COLOR_FORMAT>(vf.colourFormat);
+		settings.quantRange = static_cast<MWCAP_VIDEO_QUANTIZATION_RANGE>(vf.quantisation);
+		settings.satRange = static_cast<MWCAP_VIDEO_SATURATION_RANGE>(vf.saturation);
+	}
+	const auto settingsResult = MWSetVideoEcoCaptureSettings(hChannel, &settings);
+	#ifndef NO_LOGGING
+	if (settingsResult != MW_SUCCEEDED)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] MWSetVideoEcoCaptureSettings failed ({})", mLogData.prefix,
+		            static_cast<int>(settingsResult));
+	}
+	#endif
+	pin->LogEcoCaptureSettings(hChannel);
+
+	{
+		// the pin delivers from this buffer, it must hold a whole frame as captured
+		CAutoLock lck(&pin->mCaptureCritSec);
+		if (pin->mCapturedFrame.capacity < imageSize)
+		{
+			pin->mCapturedFrame.reset(imageSize);
+		}
+	}
+
+	mCaptureEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+	mSignalEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+	mExitEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+
+	#ifndef NO_LOGGING
+	int64_t now;
+	pin->GetReferenceTime(&now);
+	LOG_INFO(mLogData.logger,
+	         "[{}] MWStartVideoEcoCapture [{}x{} '{}' stride {} size {}] at {} (sessionID: {})", mLogData.prefix,
+	         vf.cx, vf.cy, captureFormat.name, stride, imageSize, now, pin->mCaptureSessionId);
+	#endif
+
+	MWCAP_VIDEO_ECO_CAPTURE_OPEN open{
+		.hEvent = mCaptureEvent,
+		.dwFOURCC = captureFormat.fourcc,
+		.cx = static_cast<WORD>(vf.cx),
+		.cy = static_cast<WORD>(vf.cy),
+		// follow the input
+		.llFrameDuration = -1
+	};
+	const auto startResult = MWStartVideoEcoCapture(hChannel, &open);
+	if (startResult != MW_SUCCEEDED)
+	{
+		#ifndef NO_LOGGING
+		LOG_ERROR(mLogData.logger, "[{}] MWStartVideoEcoCapture failed [{}x{} '{}'] ({})", mLogData.prefix, vf.cx,
+		          vf.cy, captureFormat.name, static_cast<int>(startResult));
+		#endif
+		return;
+	}
+	mStarted = true;
+
+	auto queued = 0;
+	for (auto& frame : mFrames)
+	{
+		// the card writes into these directly so page align them
+		frame.pvFrame = _aligned_malloc(imageSize, 4096);
+		if (frame.pvFrame == nullptr)
+		{
+			break;
+		}
+		frame.cbFrame = imageSize;
+		frame.cbStride = stride;
+		// top down, as a Pro card captures, the media type says so for RGB
+		frame.bBottomUp = FALSE;
+		frame.deinterlaceMode = MWCAP_VIDEO_DEINTERLACE_BLEND;
+		frame.pvContext = &frame;
+		if (Queue(&frame))
+		{
+			queued++;
+		}
+	}
+	#ifndef NO_LOGGING
+	if (queued == 0)
+	{
+		LOG_ERROR(mLogData.logger, "[{}] No capture buffers could be queued, video capture will fail",
+		          mLogData.prefix);
+	}
+	else
+	{
+		LOG_INFO(mLogData.logger, "[{}] Queued {} capture buffers of {} bytes", mLogData.prefix, queued, imageSize);
+	}
+	#endif
+
+	// a signal change is otherwise only seen when the signal is next polled, after a frame or a timeout
+	mSignalNotify = MWRegisterNotify(hChannel, mSignalEvent,
+	                                 MWCAP_NOTIFY_VIDEO_SIGNAL_CHANGE | MWCAP_NOTIFY_VIDEO_INPUT_SOURCE_CHANGE);
+	#ifndef NO_LOGGING
+	if (!mSignalNotify)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] Unable to MWRegisterNotify for video signal changes", mLogData.prefix);
+	}
+	#endif
+
+	mThread = std::thread([this] { Run(); });
+}
+
+magewell_video_capture_pin::eco_video_capture::~eco_video_capture()
+{
+	#ifndef NO_LOGGING
+	LOG_INFO(mLogData.logger, "[{}] Closing Eco capture sessionID {} after {} frames", mLogData.prefix,
+	         pin->mCaptureSessionId, mFramesDelivered);
+	#endif
+
+	if (mThread.joinable())
+	{
+		SetEvent(mExitEvent);
+		mThread.join();
+	}
+	if (mSignalNotify)
+	{
+		MWUnregisterNotify(mChannel, mSignalNotify);
+	}
+	if (mStarted)
+	{
+		// the card writes into the queued buffers until the capture stops
+		const auto hr = MWStopVideoEcoCapture(mChannel);
+		#ifndef NO_LOGGING
+		if (hr != MW_SUCCEEDED)
+		{
+			LOG_WARNING(mLogData.logger, "[{}] MWStopVideoEcoCapture failed ({})", mLogData.prefix,
+			            static_cast<int>(hr));
+		}
+		#endif
+	}
+	for (auto& frame : mFrames)
+	{
+		_aligned_free(frame.pvFrame);
+		frame.pvFrame = nullptr;
+	}
+	for (auto* h : {mCaptureEvent, mSignalEvent, mExitEvent})
+	{
+		if (h)
+		{
+			CloseHandle(h);
+		}
+	}
+}
+
+bool magewell_video_capture_pin::eco_video_capture::Queue(MWCAP_VIDEO_ECO_CAPTURE_FRAME* frame)
+{
+	const auto hr = MWCaptureSetVideoEcoFrame(mChannel, frame);
+	#ifndef NO_LOGGING
+	if (hr != MW_SUCCEEDED)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] MWCaptureSetVideoEcoFrame failed ({})", mLogData.prefix,
+		            static_cast<int>(hr));
+	}
+	#endif
+	return hr == MW_SUCCEEDED;
+}
+
+void magewell_video_capture_pin::eco_video_capture::Run()
+{
+	const HANDLE events[] = {mExitEvent, mCaptureEvent, mSignalEvent};
+	while (true)
+	{
+		const auto dwRet = WaitForMultipleObjects(3, events, FALSE, 1000);
+		if (dwRet == WAIT_OBJECT_0)
+		{
+			break;
+		}
+		if (dwRet == WAIT_OBJECT_0 + 2)
+		{
+			OnSignalNotify();
+			continue;
+		}
+		if (dwRet == WAIT_TIMEOUT)
+		{
+			continue;
+		}
+		if (dwRet != WAIT_OBJECT_0 + 1)
+		{
+			#ifndef NO_LOGGING
+			LOG_ERROR(mLogData.logger, "[{}] Eco capture wait failed ({:#08x} {:#08x}), stopping capture",
+			          mLogData.prefix, dwRet, GetLastError());
+			#endif
+			break;
+		}
+		// one event may cover more than one frame
+		while (true)
+		{
+			MWCAP_VIDEO_ECO_CAPTURE_STATUS status{};
+			if (MW_SUCCEEDED != MWGetVideoEcoCaptureStatus(mChannel, &status) || status.pvFrame == nullptr)
+			{
+				break;
+			}
+			Deliver(status);
+			if (status.pvContext != nullptr)
+			{
+				Queue(static_cast<MWCAP_VIDEO_ECO_CAPTURE_FRAME*>(status.pvContext));
+			}
+		}
+	}
+}
+
+void magewell_video_capture_pin::eco_video_capture::Deliver(const MWCAP_VIDEO_ECO_CAPTURE_STATUS& status)
+{
+	// llTimestamp is not documented as being in the same domain as the reference clock so time arrival as USB does
+	int64_t now;
+	pin->GetReferenceTime(&now);
+
+	const auto* frame = static_cast<const MWCAP_VIDEO_ECO_CAPTURE_FRAME*>(status.pvContext);
+	const auto length = frame != nullptr ? frame->cbFrame : 0;
+
+	#ifndef NO_LOGGING
+	LogTimestamp(status.llTimestamp, now, length);
+	#endif
+	mFramesDelivered++;
+
+	CAutoLock lck(&pin->mCaptureCritSec);
+
+	if (length == 0 || length > pin->mCapturedFrame.capacity)
+	{
+		#ifndef NO_LOGGING
+		LOG_WARNING(mLogData.logger, "[{}] Ignoring Eco frame of {} bytes, capture buffer holds {}", mLogData.prefix,
+		            length, pin->mCapturedFrame.capacity);
+		#endif
+		return;
+	}
+
+	memcpy(pin->mCapturedFrame.data, status.pvFrame, length);
+	pin->mCapturedFrame.length = length;
+
+	pin->mFrameTs.snap(now, BUFFERING);
+
+	if (!SetEvent(pin->mNotifyEvent))
+	{
+		#ifndef NO_LOGGING
+		LOG_ERROR(mLogData.logger, "[{}] Failed to notify on frame {:#08x}", mLogData.prefix, GetLastError());
+		#endif
+	}
+	else
+	{
+		#ifndef NO_LOGGING
+		LOG_TRACE_L3(mLogData.logger, "[{}] Notifying frame at {} (sz: {}, ts: {})", mLogData.prefix,
+		             pin->mFrameTs.get(BUFFERING), length, status.llTimestamp);
+		#endif
+	}
+}
+
+void magewell_video_capture_pin::eco_video_capture::LogTimestamp(LONGLONG timestamp, int64_t now, DWORD length)
+{
+	#ifndef NO_LOGGING
+	// whether llTimestamp is the device clock (as MWGetDeviceTime) is undocumented, if it is then device time -
+	// timestamp is the small, steady time from the frame landing to this thread seeing it
+	LONGLONG deviceTime{0};
+	MWGetDeviceTime(mChannel, &deviceTime);
+	const auto age = deviceTime - timestamp;
+	auto& st = mTimestampStats;
+	if (mFramesDelivered < 5)
+	{
+		LOG_INFO(mLogData.logger,
+		         "[{}] Eco frame {} [bytes: {}, timestamp: {}, device time: {}, reference time: {}, device time - timestamp: {}, timestamp interval: {}]",
+		         mLogData.prefix, mFramesDelivered, length, timestamp, deviceTime, now, age,
+		         st.lastTimestamp == 0 ? 0 : timestamp - st.lastTimestamp);
+	}
+	if (st.lastTimestamp != 0)
+	{
+		const auto interval = timestamp - st.lastTimestamp;
+		const auto arrivalInterval = now - st.lastArrival;
+		st.minInterval = std::min(st.minInterval, interval);
+		st.maxInterval = std::max(st.maxInterval, interval);
+		st.sumInterval += interval;
+		st.minArrivalInterval = std::min(st.minArrivalInterval, arrivalInterval);
+		st.maxArrivalInterval = std::max(st.maxArrivalInterval, arrivalInterval);
+		st.sumArrivalInterval += arrivalInterval;
+		st.minAge = std::min(st.minAge, age);
+		st.maxAge = std::max(st.maxAge, age);
+		st.sumAge += age;
+		st.count++;
+	}
+	st.lastTimestamp = timestamp;
+	st.lastArrival = now;
+	if (st.count >= 600)
+	{
+		LOG_INFO(mLogData.logger,
+		         "[{}] Eco timestamps over {} frames [timestamp interval: {}/{}/{}, arrival interval: {}/{}/{}, device time - timestamp: {}/{}/{}] (min/avg/max, 100ns, expected interval {})",
+		         mLogData.prefix, st.count, st.minInterval, st.sumInterval / st.count, st.maxInterval,
+		         st.minArrivalInterval, st.sumArrivalInterval / st.count, st.maxArrivalInterval, st.minAge,
+		         st.sumAge / st.count, st.maxAge, pin->mVideoFormat.frameInterval);
+		st = timestamp_stats{.lastTimestamp = timestamp, .lastArrival = now};
+	}
+	#endif
+}
+
+void magewell_video_capture_pin::eco_video_capture::OnSignalNotify()
+{
+	ULONGLONG statusBits{0};
+	if (MW_SUCCEEDED != MWGetNotifyStatus(mChannel, mSignalNotify, &statusBits))
+	{
+		return;
+	}
+	if (statusBits & (MWCAP_NOTIFY_VIDEO_SIGNAL_CHANGE | MWCAP_NOTIFY_VIDEO_INPUT_SOURCE_CHANGE))
+	{
+		#ifndef NO_LOGGING
+		LOG_TRACE_L1(mLogData.logger, "[{}] Video signal change ({:#x})", mLogData.prefix, statusBits);
+		#endif
+		// wake the pin so it reloads the signal now
+		pin->mVideoSignalChanged = true;
+		SetEvent(pin->mNotifyEvent);
+	}
+}
+
+std::unique_ptr<magewell_video_capture_pin::capture_session> magewell_video_capture_pin::CreateCaptureSession()
+{
+	if (mFilter->GetDeviceType() == MW_ECO)
+	{
+		return std::make_unique<eco_video_capture>(this, mFilter->GetChannelHandle());
+	}
+	return std::make_unique<video_capture>(this, mFilter->GetChannelHandle());
+}
+
+void magewell_video_capture_pin::RestartCaptureSession()
+{
+	// stopped outside the lock as delivering a frame takes it
+	mVideoCapture.reset();
+	if (mFilter->GetDeviceType() == MW_ECO)
+	{
+		// trace builds only, needs the card to itself so must happen between captures
+		mFilter->ProbeEcoFrames(mVideoSignal.signalStatus, mVideoSignal.inputStatus.hdmiStatus.byBitDepth,
+		                        static_cast<int>(mVideoSignal.inputStatus.hdmiStatus.pixelEncoding));
+	}
+	{
+		CAutoLock lck(&mCaptureCritSec);
+		mCapturedFrame.reset(mVideoFormat.imageSize);
+	}
+	mVideoSignalChanged = false;
+	mCaptureSessionId++;
+	mVideoCapture = CreateCaptureSession();
+}
+
+//////////////////////////////////////////////////////////////////////////
 //  magewell_video_capture_pin::VideoFrameGrabber
 //////////////////////////////////////////////////////////////////////////
 magewell_video_capture_pin::video_frame_grabber::video_frame_grabber(magewell_video_capture_pin* pin,
@@ -101,7 +470,7 @@ HRESULT magewell_video_capture_pin::video_frame_grabber::grab() const
 {
 	auto retVal = S_OK;
 	auto hasFrame = false;
-	auto proDevice = deviceType == MW_PRO;
+	auto proDevice = hasOnCardFrameStore(deviceType);
 	auto mustExit = false;
 	int64_t now;
 	while (!hasFrame && !mustExit)
@@ -323,7 +692,7 @@ HRESULT magewell_video_capture_pin::video_frame_grabber::grab() const
 
 			CAutoLock lck(&pin->mCaptureCritSec);
 
-			// RGB from a USB card is bottom-up, i.e. a positive biHeight as bottomUpDib is false
+			// RGB from a USB card is bottom-up, i.e. a positive biHeight as bottomUpDib is false, Eco is top down
 			const bool bottomUp = !pin->mVideoFormat.bottomUpDib;
 			auto pmsLen = pms->GetSize();
 			if (pin->mVideoFormat.dvTunnel)
@@ -432,7 +801,8 @@ HRESULT magewell_video_capture_pin::video_frame_grabber::grab() const
 		pin->SnapTemperatureIfNecessary(endTime);
 
 		#ifndef NO_LOGGING
-		bool isPro = pin->mFilter->GetDeviceType() == MW_PRO;
+		// the frame store timings are only available from a Pro card
+		bool isPro = hasOnCardFrameStore(pin->mFilter->GetDeviceType());
 		if (!pin->mLoggedLatencyHeader)
 		{
 			pin->mLoggedLatencyHeader = true;
@@ -535,7 +905,7 @@ magewell_video_capture_pin::magewell_video_capture_pin(HRESULT* phr, magewell_ca
 {
 	auto hChannel = mFilter->GetChannelHandle();
 
-	if (mFilter->GetDeviceType() != MW_PRO)
+	if (isUsb(mFilter->GetDeviceType()))
 	{
 		if (MW_SUCCEEDED == MWUSBGetVideoOutputFOURCC(hChannel, &mUsbCaptureFormats.fourccs))
 		{
@@ -586,19 +956,7 @@ magewell_video_capture_pin::magewell_video_capture_pin(HRESULT* phr, magewell_ca
 					std::vector<DWORD> fourccs(mUsbCaptureFormats.fourccs.adwFOURCCs,
 					                           std::end(mUsbCaptureFormats.fourccs.adwFOURCCs));
 					mPixelFormatMatrix = generatePixelFormatMatrix(mFilter->GetDeviceType(), fourccs);
-					#ifndef NO_LOGGING
-					{
-						for (int i = 0; i < bitDepthCount; ++i)
-						{
-							auto& formats = mPixelFormatMatrix[i];
-							auto tmp = std::format("[RGB: {}, 4:2:0: {}, 4:2:2: {}, 4:4:4: {}]",
-							                       formats[0].name, formats[3].name, formats[1].name, formats[2].name);
-							auto depth = i == 0 ? "8" : i == 1 ? "10" : "12";
-							LOG_INFO(mLogData.logger, "[{}] Pixel format mapping: {} bit {}", mLogData.prefix, depth,
-							         tmp);
-						}
-					}
-					#endif
+					LogPixelFormatMatrix();
 				}
 				else
 				{
@@ -620,6 +978,11 @@ magewell_video_capture_pin::magewell_video_capture_pin(HRESULT* phr, magewell_ca
 			LOG_WARNING(mLogData.logger, "[{}] Could not load USB video FourCCs", mLogData.prefix);
 			#endif
 		}
+	}
+	else if (mFilter->GetDeviceType() == MW_ECO)
+	{
+		mPixelFormatMatrix = generatePixelFormatMatrix(MW_ECO, mFilter->GetEcoFourccs());
+		LogPixelFormatMatrix();
 	}
 
 	auto hr = LoadSignal(&hChannel);
@@ -655,7 +1018,21 @@ magewell_video_capture_pin::magewell_video_capture_pin(HRESULT* phr, magewell_ca
 
 	ResizeMetrics(mVideoFormat.fps);
 
-	mCapturedFrame.data = new uint8_t[mVideoFormat.imageSize];
+	mCapturedFrame.reset(mVideoFormat.imageSize);
+}
+
+void magewell_video_capture_pin::LogPixelFormatMatrix() const
+{
+	#ifndef NO_LOGGING
+	for (int i = 0; i < bitDepthCount; ++i)
+	{
+		auto& formats = mPixelFormatMatrix[i];
+		auto tmp = std::format("[RGB: {}, 4:2:0: {}, 4:2:2: {}, 4:4:4: {}]",
+		                       formats[0].name, formats[3].name, formats[1].name, formats[2].name);
+		auto depth = i == 0 ? "8" : i == 1 ? "10" : "12";
+		LOG_INFO(mLogData.logger, "[{}] Pixel format mapping: {} bit {}", mLogData.prefix, depth, tmp);
+	}
+	#endif
 }
 
 magewell_video_capture_pin::~magewell_video_capture_pin()
@@ -694,7 +1071,7 @@ void magewell_video_capture_pin::PinForCapture(uint8_t* data, DWORD size)
 
 bool magewell_video_capture_pin::IsPipelinedCapture() const
 {
-	return mFilter->GetDeviceType() == MW_PRO && mHasSignal
+	return hasOnCardFrameStore(mFilter->GetDeviceType()) && mHasSignal
 		&& (mVideoFormat.dvTunnel || mFrameWriterStrategy != STRAIGHT_THROUGH);
 }
 
@@ -987,15 +1364,17 @@ void magewell_video_capture_pin::LoadFormat(video_format* videoFormat, video_sig
 	auto pfIdx = bitDepth == 8 ? 0 : bitDepth == 10 ? 1 : 2;
 
 	auto deviceType = mFilter->GetDeviceType();
-	videoFormat->bottomUpDib = deviceType == MW_PRO;
+	// Pro and Eco capture top down, USB RGB is bottom up
+	videoFormat->bottomUpDib = !isUsb(deviceType);
 	videoFormat->pixelFormat = mPixelFormatMatrix[pfIdx][subsampling];
-	if (deviceType == MW_PRO && videoSignal->signalStatus.state == MWCAP_VIDEO_SIGNAL_LOCKED)
+	if (isPcie(deviceType) && videoSignal->signalStatus.state == MWCAP_VIDEO_SIGNAL_LOCKED)
 	{
 		// e.g. P210 at 2160p60 needs ~2GB/s which is more than a Gen2 x4 card can transfer
 		const auto bandwidth = mFilter->GetCaptureBandwidth();
 		const auto preferred = videoFormat->pixelFormat;
+		// an Eco card may not capture every fallback
 		videoFormat->pixelFormat = fitToBandwidth(preferred, videoFormat->cx, videoFormat->cy, videoFormat->fps,
-		                                          bandwidth);
+		                                          bandwidth, mFilter->GetEcoFourccs());
 		if (videoFormat->pixelFormat.GetBiCompression() != BI_RGB && videoFormat->colourFormat == RGB)
 		{
 			// an RGB signal captured as YCbCr (e.g. BGR10 to P010), the card converts it using this matrix and the
@@ -1348,12 +1727,21 @@ void magewell_video_capture_pin::LoadLldvHdrMeta(hdr_meta* meta) const
 bool magewell_video_capture_pin::IsDvTunnelCandidate() const
 {
 	return !mDvRejected
-		&& (mFilter->GetDeviceType() == MW_PRO || UsbCanCaptureDvTunnel())
+		&& (mFilter->GetDeviceType() == MW_PRO
+			|| (mFilter->GetDeviceType() == MW_ECO && EcoCanCaptureDvTunnel())
+			|| UsbCanCaptureDvTunnel())
 		&& mVideoSignal.signalStatus.state == MWCAP_VIDEO_SIGNAL_LOCKED
 		&& mVideoSignal.inputStatus.hdmiStatus.byBitDepth == 8
 		&& mVideoSignal.inputStatus.hdmiStatus.pixelEncoding == HDMI_ENCODING_RGB_444
 		&& !mHasHdrInfoFrame
 		&& (mVideoSignal.signalStatus.cx & 1) == 0;
+}
+
+bool magewell_video_capture_pin::EcoCanCaptureDvTunnel() const
+{
+	// empty if the card did not say which formats it captures
+	const auto& fourccs = mFilter->GetEcoFourccs();
+	return fourccs.empty() || std::ranges::find(fourccs, BGR24.fourcc) != fourccs.end();
 }
 
 bool magewell_video_capture_pin::UsbCanCaptureDvTunnel() const
@@ -1645,6 +2033,26 @@ void magewell_video_capture_pin::LogUsbProcessSettings(HCHANNEL hChannel) const
 	#endif
 }
 
+void magewell_video_capture_pin::LogEcoCaptureSettings(HCHANNEL hChannel) const
+{
+	#ifndef NO_LOGGING
+	// the DV tunnel only survives if the card captures RGB unchanged
+	MWCAP_VIDEO_ECO_CAPTURE_SETTINGS settings{};
+	const auto hr = MWGetVideoEcoCaptureSettings(hChannel, &settings);
+	if (hr != MW_SUCCEEDED)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] Unable to read the Eco video capture settings ({})", mLogData.prefix,
+		            static_cast<int>(hr));
+		return;
+	}
+	LOG_INFO(mLogData.logger,
+	         "[{}] Eco video capture settings [colour format: {}, quantisation: {}, saturation: {}, contrast: {}, brightness: {}, saturation adj: {}, hue: {}]",
+	         mLogData.prefix, static_cast<int>(settings.colorFormat), static_cast<int>(settings.quantRange),
+	         static_cast<int>(settings.satRange), settings.sContrast, settings.sBrightness, settings.sSaturation,
+	         settings.sHue);
+	#endif
+}
+
 void magewell_video_capture_pin::OnFrameWriterStrategyUpdated()
 {
 	switch (mFrameWriterStrategy)
@@ -1665,18 +2073,9 @@ void magewell_video_capture_pin::OnFrameWriterStrategyUpdated()
 		hdmi_video_capture_pin::OnFrameWriterStrategyUpdated();
 	}
 	// has to happen after signalledFormat has been updated
-	auto resetVideoCapture = mFilter->GetDeviceType() != MW_PRO && !mFirst;
-	if (resetVideoCapture && mVideoCapture)
+	if (!hasOnCardFrameStore(mFilter->GetDeviceType()) && !mFirst)
 	{
-		CAutoLock lck(&mCaptureCritSec);
-		mVideoCapture.reset();
-		mCapturedFrame.reset(mVideoFormat.imageSize);
-	}
-
-	if (resetVideoCapture)
-	{
-		mCaptureSessionId++;
-		mVideoCapture = std::make_unique<video_capture>(this, mFilter->GetChannelHandle());
+		RestartCaptureSession();
 	}
 }
 
@@ -1705,6 +2104,15 @@ void magewell_video_capture_pin::CaptureFrame(BYTE* pbFrame, int cbFrame, UINT64
 
 	CAutoLock lck(&pin->mCaptureCritSec);
 
+	if (static_cast<uint64_t>(cbFrame) > pin->mCapturedFrame.capacity)
+	{
+		#ifndef NO_LOGGING
+		LOG_WARNING(pin->mLogData.logger, "[{}] Ignoring frame of {} bytes, capture buffer holds {}",
+		            pin->mLogData.prefix, cbFrame, pin->mCapturedFrame.capacity);
+		#endif
+		return;
+	}
+
 	memcpy(pin->mCapturedFrame.data, pbFrame, cbFrame);
 	pin->mCapturedFrame.length = cbFrame;
 
@@ -1732,7 +2140,7 @@ HRESULT magewell_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 {
 	auto hasFrame = false;
 	auto retVal = S_FALSE;
-	auto proDevice = mFilter->GetDeviceType() == MW_PRO;
+	auto proDevice = hasOnCardFrameStore(mFilter->GetDeviceType());
 	auto hChannel = mFilter->GetChannelHandle();
 	int64_t now;
 
@@ -1896,7 +2304,13 @@ HRESULT magewell_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			{
 				// new frame is the only type of notification but only handle if frame length fits
 				CAutoLock lck(&mCaptureCritSec);
-				if (mVideoFormat.imageSize < mCapturedFrame.length)
+				if (mVideoSignalChanged.exchange(false))
+				{
+					#ifndef NO_LOGGING
+					LOG_TRACE_L1(mLogData.logger, "[{}] Video signal change, reload signal", mLogData.prefix);
+					#endif
+				}
+				else if (mVideoFormat.imageSize < mCapturedFrame.length)
 				{
 					#ifndef NO_LOGGING
 					LOG_TRACE_L1(mLogData.logger,
@@ -2022,13 +2436,13 @@ HRESULT magewell_video_capture_pin::OnThreadCreate()
 	mFilter->OnVideoSignalLoaded(&mVideoSignal);
 
 	LogDvEdidSupport(hChannel);
-	if (mFilter->GetDeviceType() != MW_PRO)
+	auto deviceType = mFilter->GetDeviceType();
+	if (isUsb(deviceType))
 	{
 		LogUsbProcessSettings(hChannel);
 	}
 
-	auto deviceType = mFilter->GetDeviceType();
-	if (deviceType == MW_PRO)
+	if (hasOnCardFrameStore(deviceType))
 	{
 		// start capture
 		mCaptureEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
@@ -2060,23 +2474,14 @@ HRESULT magewell_video_capture_pin::OnThreadCreate()
 	}
 	else
 	{
-		CAutoLock lck(&mCaptureCritSec);
-
-		if (mVideoCapture)
-		{
-			mVideoCapture.reset();
-		}
-		mCapturedFrame.reset(mVideoFormat.imageSize);
-		mCaptureSessionId++;
-		mVideoCapture = std::make_unique<video_capture>(this, mFilter->GetChannelHandle());
+		RestartCaptureSession();
 	}
 	return NOERROR;
 }
 
 void magewell_video_capture_pin::StopCapture()
 {
-	auto deviceType = mFilter->GetDeviceType();
-	if (deviceType == MW_PRO)
+	if (hasOnCardFrameStore(mFilter->GetDeviceType()))
 	{
 		MWStopVideoCapture(mFilter->GetChannelHandle());
 		// stopping ends any capture in flight

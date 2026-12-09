@@ -25,25 +25,28 @@
 #include "modeswitcher.h"
 #include "mw_domain.h"
 #include "LibMWCapture/MWCapture.h"
+#include <set>
+#include <string>
+#include <vector>
 
 class MWReferenceClock final :
 	public CBaseReferenceClock
 {
 	HCHANNEL mChannel;
-	bool mIsPro;
+	bool mHasDeviceClock;
 
 public:
-	MWReferenceClock(HRESULT* phr, HCHANNEL hChannel, bool isProDevice)
+	MWReferenceClock(HRESULT* phr, HCHANNEL hChannel, bool hasDeviceClock)
 		: CBaseReferenceClock(L"MWReferenceClock", nullptr, phr, nullptr),
 		mChannel(hChannel),
-		mIsPro(isProDevice)
+		mHasDeviceClock(hasDeviceClock)
 	{
 	}
 
 	REFERENCE_TIME GetPrivateTime() override
 	{
 		REFERENCE_TIME t;
-		if (mIsPro)
+		if (mHasDeviceClock)
 		{
 			MWGetDeviceTime(mChannel, &t);
 		}
@@ -82,6 +85,12 @@ public:
 
 	void SnapHardwareDetails();
 
+	// Eco only, the fourccs the card accepted a capture in when the filter was created, empty if that is unknown
+	const std::vector<DWORD>& GetEcoFourccs() const { return mEcoFourccs; }
+	// Eco trace builds only, captures a frame in every candidate format, once per signal, logging what arrives and
+	// its timestamp against the device clock. No capture may be running.
+	void ProbeEcoFrames(const MWCAP_VIDEO_SIGNAL_STATUS& signal, int bitDepth, int pixelEncoding);
+
 	// Callbacks to update the prop page data
 	void OnVideoSignalLoaded(video_signal* vs) override;
 	void OnAudioSignalLoaded(audio_signal* as) override;
@@ -92,7 +101,12 @@ private:
 	magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr);
 	~magewell_capture_filter() override;
 
+	// Eco only, asks the card to start (and stops) a capture in each candidate format
+	std::vector<DWORD> ProbeEcoFourccs(int cx, int cy);
+
 	BOOL mInited;
+	std::vector<DWORD> mEcoFourccs{};
+	std::set<std::string> mEcoProbedSignals{};
 };
 
 #endif

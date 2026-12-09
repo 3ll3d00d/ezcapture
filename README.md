@@ -4,6 +4,7 @@ A Direct Show filter that can capture audio and video from the following devices
 
 * [Magewell Pro Capture HDMI 4k Plus](https://www.magewell.com/products/pro-capture-hdmi-4k-plus) 
 * [Magewell USB Capture](https://www.magewell.com/capture/usb-capture) (4k Pro and 4k Plus are known to work, 1080p cards should also work)
+* Magewell Eco Capture HDMI cards (experimental and untested, see [Magewell Eco](#magewell-eco))
 * [BlackMagic Decklink](https://www.blackmagicdesign.com/products/decklink)
 
 Depends on LAVAudio being present in the graph to handle audio processing.
@@ -11,7 +12,7 @@ Depends on LAVAudio being present in the graph to handle audio processing.
 Supports 
 
 * Linear PCM audio
-* Non linear PCM audio (magewell pro pcie only)
+* Non linear PCM audio (magewell pro and eco pcie only)
 * SDR and HDR video formats
 * Dolby Vision via the HDMI RGB tunnel (see [Dolby Vision](#dolby-vision))
 * automatic reaction to audio codec changes or video format changes
@@ -213,6 +214,35 @@ flowchart TD
 
 An RGB signal captured as P010 is converted by the card using the BT.2020 matrix if the signal is PQ, otherwise Rec.709.
 
+#### Magewell Eco
+
+Support for Eco Capture HDMI cards (e.g. Eco Capture HDMI 4K M.2) is experimental and has not been tested on a card yet.
+Magewell do not document which formats an Eco card can capture, so when the filter starts it asks the card to start a
+capture in each format it might use. Any format the card refuses is replaced using the table below, as is any bandwidth
+fallback it refuses. If the card refuses none, or also accepts a format no card can capture, the Magewell Pro table is
+used as is. The DV tunnel is looked for as on Magewell Pro, as long as the card accepts BGR24.
+
+| Format | Replacements, in order       |
+|--------|------------------------------|
+| BGR24  | NV16, UYVY, YUY2, NV12       |
+| BGR10  | P210, Y210, P010, BGR24      |
+| NV16   | UYVY, YUY2, NV12             |
+| P210   | Y210, P010, NV16, UYVY       |
+| AYUV   | BGR24, NV16, UYVY, YUY2, NV12 |
+| NV12   | NV16, UYVY, YUY2             |
+| P010   | P210, Y210, NV12             |
+
+The with-logging variant logs the result, `Eco format probe at ...`, and each capture it starts. For each new signal it
+also captures one frame in every format, `Eco frame probe for [...]`, and logs the card's frame timestamps against its
+clock, `Eco timestamps over 600 frames ...`. This takes up to a few seconds the first time each signal is seen.
+
+Compared to a Pro card
+
+* the card writes each frame into a buffer on the host which is then copied into the frame passed downstream, one more
+  copy per frame than on a Pro card, which matters at 4K60 on a PC short of memory bandwidth
+* there is no pipelined capture, the conversions done on the CPU follow the copy rather than overlap it
+* there is a single timestamp per frame so the latency figures are those of a USB device
+
 #### Magewell USB
 
 The input's bit depth does not change the format.
@@ -253,6 +283,7 @@ The tunnel is only looked for when every condition for the card is true. It only
 | Card         | Looked for when                                                                                   |
 |--------------|---------------------------------------------------------------------------------------------------|
 | Magewell Pro | 8-bit RGB 4:4:4, no HDR InfoFrame, even width                                                      |
+| Magewell Eco | as Magewell Pro                                                                                   |
 | Magewell USB | as Magewell Pro, and BGR24 and the signal's resolution are both enabled in the USB Capture Utility |
 | Blackmagic   | captured as 8BitARGB, 8BitBGRA or 10BitRGB, no HDR InfoFrame, even width                           |
 

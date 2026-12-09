@@ -88,6 +88,39 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 			di.maxPayloadSize = info.wMaxPayloadSize;
 			di.maxReadRequestSize = info.wMaxReadRequestSize;
 		}
+		else if (mci.wFamilyID == MW_FAMILY_ID_ECO_CAPTURE)
+		{
+			di.deviceType = MW_ECO;
+			di.serialNo = std::string{ mci.szBoardSerialNo };
+			MWCAP_ECO_CAPTURE_INFO info{};
+			const auto infoResult = MWGetFamilyInfoByIndex(i, &info, sizeof(MWCAP_ECO_CAPTURE_INFO));
+			di.linkSpeed = info.byLinkType;
+			di.linkWidth = info.byLinkWidth;
+			di.maxPayloadSize = info.wMaxPayloadSize;
+			di.maxReadRequestSize = info.wMaxReadRequestSize;
+			#ifndef NO_LOGGING
+			LOG_INFO(mLogData.logger,
+				"[{}] {} device {} [channel index: {}, product id: {:#x}, hardware: {}, firmware id: {}, firmware: {:#x} ({}.{}), driver: {:#x} ({}.{}.{}), board index: {}, channel: {}]",
+				mLogData.prefix, mci.szProductName, di.serialNo, i, static_cast<int>(mci.wProductID),
+				mci.chHardwareVersion, static_cast<int>(mci.byFirmwareID), mci.dwFirmwareVersion,
+				mci.dwFirmwareVersion >> 16, mci.dwFirmwareVersion & 0xFFFF, mci.dwDriverVersion,
+				mci.dwDriverVersion >> 24, (mci.dwDriverVersion >> 16) & 0xFF, mci.dwDriverVersion & 0xFFFF,
+				static_cast<int>(mci.byBoardIndex), static_cast<int>(mci.byChannelIndex));
+			if (infoResult == MW_SUCCEEDED)
+			{
+				LOG_INFO(mLogData.logger,
+					"[{}] {} device {} PCIe link: gen {} x{}, max payload {}, max read request {}, memory {} / {} bytes free",
+					mLogData.prefix, mci.szProductName, di.serialNo, static_cast<int>(info.byLinkType),
+					static_cast<int>(info.byLinkWidth), info.wMaxPayloadSize, info.wMaxReadRequestSize,
+					info.cbFreeMemorySize, info.cbTotalMemorySize);
+			}
+			else
+			{
+				LOG_WARNING(mLogData.logger, "[{}] Unable to read PCIe link details for {} device {} ({})",
+					mLogData.prefix, mci.szProductName, di.serialNo, static_cast<int>(infoResult));
+			}
+			#endif
+		}
 		else if (mci.wFamilyID == MW_FAMILY_ID_USB_CAPTURE)
 		{
 			if (0 == strcmp(mci.szProductName, "USB Capture HDMI 4K+"))
@@ -125,6 +158,14 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 					mLogData.prefix, mci.szProductName, di.serialNo, static_cast<int>(infoResult));
 			}
 			#endif
+		}
+		else
+		{
+			#ifndef NO_LOGGING
+			LOG_WARNING(mLogData.logger, "[{}] Ignoring {} device with serial no {} from unknown family {}",
+				mLogData.prefix, mci.szProductName, mci.szBoardSerialNo, static_cast<int>(mci.wFamilyID));
+			#endif
+			continue;
 		}
 
 		MWGetDevicePath(i, di.devicePath);
@@ -194,7 +235,7 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 			LOG_INFO(mLogData.logger, "[{}] Filter will use {} device {} at path {}", mLogData.prefix,
 				devicetype_to_name(di.deviceType),
 				di.serialNo, std::wstring{ di.devicePath });
-			if (di.deviceType != MW_PRO)
+			if (isUsb(di.deviceType))
 			{
 				// the speed cap set in the USB Capture Utility, the card will not use a faster link than this
 				uint8_t currentMax{0};
@@ -258,7 +299,16 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 		magewell_capture_filter::OnDeviceUpdated();
 	}
 
-	mClock = new MWReferenceClock(phr, mDeviceInfo.hChannel, mDeviceInfo.deviceType == MW_PRO);
+	if (mDeviceInfo.deviceType == MW_ECO && mDeviceInfo.hChannel != nullptr)
+	{
+		// at the signal's size if there is one, the pins choose their formats from the result
+		MWCAP_VIDEO_SIGNAL_STATUS signal{};
+		const auto locked = MW_SUCCEEDED == MWGetVideoSignalStatus(mDeviceInfo.hChannel, &signal)
+			&& signal.state == MWCAP_VIDEO_SIGNAL_LOCKED && signal.cx > 0 && signal.cy > 0;
+		mEcoFourccs = ProbeEcoFourccs(locked ? signal.cx : 1920, locked ? signal.cy : 1080);
+	}
+
+	mClock = new MWReferenceClock(phr, mDeviceInfo.hChannel, hasDeviceClock(mDeviceInfo.deviceType));
 	mClock->AddRef();
 
 	auto vp = new magewell_video_capture_pin(phr, this, false);
@@ -275,6 +325,169 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 	StartWebApi();
 }
 
+std::vector<DWORD> magewell_capture_filter::ProbeEcoFourccs(int cx, int cy)
+{
+	const auto hChannel = mDeviceInfo.hChannel;
+	auto tryStart = [hChannel, cx, cy](DWORD fourcc)
+	{
+		const auto ev = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+		MWCAP_VIDEO_ECO_CAPTURE_OPEN open{
+			.hEvent = ev,
+			.dwFOURCC = fourcc,
+			.cx = static_cast<WORD>(cx),
+			.cy = static_cast<WORD>(cy),
+			.llFrameDuration = -1
+		};
+		const auto result = MWStartVideoEcoCapture(hChannel, &open);
+		if (result == MW_SUCCEEDED)
+		{
+			MWStopVideoEcoCapture(hChannel);
+		}
+		CloseHandle(ev);
+		return result;
+	};
+
+	std::vector<DWORD> supported;
+	#ifndef NO_LOGGING
+	std::string accepted;
+	std::string refused;
+	#endif
+	for (const auto& format : ecoCandidateFormats)
+	{
+		const auto result = tryStart(format.fourcc);
+		if (result == MW_SUCCEEDED)
+		{
+			supported.push_back(format.fourcc);
+		}
+		#ifndef NO_LOGGING
+		auto& to = result == MW_SUCCEEDED ? accepted : refused;
+		if (!to.empty()) to += ", ";
+		to += result == MW_SUCCEEDED ? format.name : std::format("{} ({})", format.name, static_cast<int>(result));
+		#endif
+	}
+	// a fourcc that no card can capture, if this is accepted then starting a capture does not check the format
+	const auto control = tryStart(NA.fourcc);
+
+	#ifndef NO_LOGGING
+	LOG_INFO(mLogData.logger, "[{}] Eco format probe at {}x{} [accepted: {}] [refused: {}] [invalid fourcc: {}]",
+	         mLogData.prefix, cx, cy, accepted, refused,
+	         control == MW_SUCCEEDED ? "accepted" : std::format("refused ({})", static_cast<int>(control)));
+	#endif
+
+	if (control == MW_SUCCEEDED || supported.empty())
+	{
+		#ifndef NO_LOGGING
+		LOG_WARNING(mLogData.logger,
+		            "[{}] Eco format probe cannot tell which formats the card captures, assuming it captures all of them",
+		            mLogData.prefix);
+		#endif
+		supported.clear();
+	}
+	return supported;
+}
+
+void magewell_capture_filter::ProbeEcoFrames(const MWCAP_VIDEO_SIGNAL_STATUS& signal, int bitDepth, int pixelEncoding)
+{
+	#if CAPTURE_NAME_SUFFIX == 1 && !defined(NO_LOGGING)
+	if (mDeviceInfo.deviceType != MW_ECO || signal.state != MWCAP_VIDEO_SIGNAL_LOCKED || signal.cx <= 0
+		|| signal.cy <= 0)
+	{
+		return;
+	}
+	const auto signature = std::format("{}x{} interval {} {}-bit encoding {} colour {} quant {}", signal.cx, signal.cy,
+	                                   signal.dwFrameDuration, bitDepth, pixelEncoding,
+	                                   static_cast<int>(signal.colorFormat), static_cast<int>(signal.quantRange));
+	if (!mEcoProbedSignals.insert(signature).second)
+	{
+		return;
+	}
+	const auto hChannel = mDeviceInfo.hChannel;
+	// long enough for a couple of frames to land
+	const DWORD timeoutMs = static_cast<DWORD>(std::max<LONGLONG>(signal.dwFrameDuration, 166667) * 3 / 10000 + 50);
+	LOG_INFO(mLogData.logger, "[{}] Eco frame probe starting for [{}], waiting up to {}ms per format", mLogData.prefix,
+	         signature, timeoutMs);
+
+	std::string delivered;
+	std::string noFrame;
+	std::string refused;
+	auto append = [](std::string& to, const std::string& v)
+	{
+		if (!to.empty()) to += ", ";
+		to += v;
+	};
+	for (const auto& format : ecoCandidateFormats)
+	{
+		DWORD stride;
+		DWORD imageSize;
+		format.GetImageDimensions(signal.cx, signal.cy, &stride, &imageSize);
+
+		const auto ev = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+		MWCAP_VIDEO_ECO_CAPTURE_OPEN open{
+			.hEvent = ev,
+			.dwFOURCC = format.fourcc,
+			.cx = static_cast<WORD>(signal.cx),
+			.cy = static_cast<WORD>(signal.cy),
+			.llFrameDuration = -1
+		};
+		const auto started = MWStartVideoEcoCapture(hChannel, &open);
+		if (started != MW_SUCCEEDED)
+		{
+			LOG_INFO(mLogData.logger, "[{}] Eco frame probe {}: start refused ({})", mLogData.prefix, format.name,
+			         static_cast<int>(started));
+			append(refused, format.name);
+			CloseHandle(ev);
+			continue;
+		}
+
+		MWCAP_VIDEO_ECO_CAPTURE_FRAME frame{};
+		frame.pvFrame = _aligned_malloc(imageSize, 4096);
+		frame.cbFrame = imageSize;
+		frame.cbStride = stride;
+		frame.bBottomUp = FALSE;
+		frame.deinterlaceMode = MWCAP_VIDEO_DEINTERLACE_BLEND;
+		frame.pvContext = &frame;
+		const auto queued = frame.pvFrame != nullptr ? MWCaptureSetVideoEcoFrame(hChannel, &frame) : MW_FAILED;
+
+		const auto t0 = std::chrono::steady_clock::now();
+		MWCAP_VIDEO_ECO_CAPTURE_STATUS status{};
+		bool arrived = false;
+		while (queued == MW_SUCCEEDED && !arrived)
+		{
+			const auto elapsed = static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - t0).count());
+			if (elapsed >= timeoutMs || WaitForSingleObject(ev, timeoutMs - elapsed) != WAIT_OBJECT_0)
+			{
+				break;
+			}
+			arrived = MW_SUCCEEDED == MWGetVideoEcoCaptureStatus(hChannel, &status) && status.pvFrame != nullptr;
+		}
+		LONGLONG deviceTime{0};
+		MWGetDeviceTime(hChannel, &deviceTime);
+		const auto waitedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		MWStopVideoEcoCapture(hChannel);
+		_aligned_free(frame.pvFrame);
+		CloseHandle(ev);
+
+		if (arrived)
+		{
+			LOG_INFO(mLogData.logger,
+			         "[{}] Eco frame probe {}: frame after {:.1f}ms [buffer: {} bytes, stride {}, timestamp: {}, device time: {}, device time - timestamp: {}]",
+			         mLogData.prefix, format.name, waitedMs, imageSize, stride, status.llTimestamp, deviceTime,
+			         deviceTime - status.llTimestamp);
+			append(delivered, format.name);
+		}
+		else
+		{
+			LOG_INFO(mLogData.logger, "[{}] Eco frame probe {}: started but no frame after {:.1f}ms (queue result {})",
+			         mLogData.prefix, format.name, waitedMs, static_cast<int>(queued));
+			append(noFrame, format.name);
+		}
+	}
+	LOG_WARNING(mLogData.logger, "[{}] Eco frame probe for [{}] [delivered: {}] [no frame: {}] [refused: {}]",
+	            mLogData.prefix, signature, delivered, noFrame, refused);
+	#endif
+}
+
 std::string magewell_capture_filter::GetWebId() const
 {
 	auto serial = web_json::slug(mDeviceInfo.serialNo);
@@ -289,6 +502,7 @@ std::string magewell_capture_filter::GetWebName() const
 	case MW_PRO: return "Magewell Pro Capture";
 	case MW_USB_PRO: return "Magewell USB Capture 4K Pro";
 	case MW_USB_PLUS: return "Magewell USB Capture 4K+";
+	case MW_ECO: return "Magewell Eco Capture";
 	default: return "Magewell";
 	}
 }
@@ -323,7 +537,7 @@ magewell_capture_filter::~magewell_capture_filter()
 
 void magewell_capture_filter::SnapHardwareDetails()
 {
-	if (mDeviceInfo.deviceType == MW_PRO)
+	if (isPcie(mDeviceInfo.deviceType))
 	{
 		uint32_t temp;
 		MWGetTemperature(mDeviceInfo.hChannel, &temp);
@@ -487,7 +701,7 @@ void magewell_capture_filter::OnDeviceUpdated()
 	mDeviceStatus.temperature = mDeviceInfo.temperature / 10.0;
 	mDeviceStatus.linkSpeed = mDeviceInfo.linkSpeed;
 	mDeviceStatus.fanSpeed = mDeviceInfo.fanSpeed;
-	if (mDeviceInfo.deviceType == MW_PRO)
+	if (isPcie(mDeviceInfo.deviceType))
 	{
 		mDeviceStatus.linkWidth = mDeviceInfo.linkWidth;
 		mDeviceStatus.maxReadRequestSize = mDeviceInfo.maxReadRequestSize;
@@ -525,7 +739,7 @@ device_type magewell_capture_filter::GetDeviceType() const
 
 double magewell_capture_filter::GetCaptureBandwidth() const
 {
-	return mDeviceInfo.deviceType == MW_PRO
+	return isPcie(mDeviceInfo.deviceType)
 		       ? pcieCaptureBandwidth(mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth)
 		       : usbCaptureBandwidth(mDeviceInfo.linkSpeed);
 }

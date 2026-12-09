@@ -26,7 +26,9 @@
 #include "dv_tunnel_lav.h"
 #include "row_workers.h"
 #include <array>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <vector>
 
 /**
@@ -94,6 +96,9 @@ protected:
 	void LoadLldvHdrMeta(hdr_meta* meta) const;
 	// USB only, whether the card can capture the signal as BGR24 at its own size, i.e. without scaling
 	bool UsbCanCaptureDvTunnel() const;
+	// Eco only, whether the card accepted a BGR24 capture (or did not say)
+	bool EcoCanCaptureDvTunnel() const;
+	void LogPixelFormatMatrix() const;
 	// frame is the first row in memory, bottomUp if that is the bottom row of the picture
 	void ProbeDvTunnel(const uint8_t* frame, DWORD stride, bool bottomUp);
 	// writes the captured tunnel frame, or black if length is too short to hold it
@@ -150,6 +155,7 @@ protected:
 	void PublishDvStatus();
 	void LogDvEdidSupport(HCHANNEL hChannel) const;
 	void LogUsbProcessSettings(HCHANNEL hChannel) const;
+	void LogEcoCaptureSettings(HCHANNEL hChannel) const;
 
 	void SnapTemperatureIfNecessary(LONGLONG endTime)
 	{
@@ -185,18 +191,84 @@ protected:
 		BYTE* pmsData;
 	};
 
+	// a running capture on a card without an on card frame store (USB, Eco), it copies each frame into
+	// mCapturedFrame and sets mNotifyEvent, stopping on destruction
+	class capture_session
+	{
+	public:
+		capture_session() = default;
+		virtual ~capture_session() = default;
+
+		capture_session(capture_session const&) = delete;
+		capture_session& operator =(capture_session const&) = delete;
+		capture_session(capture_session&&) = delete;
+		capture_session& operator=(capture_session&&) = delete;
+	};
+
 	// USB only
-	class video_capture
+	class video_capture final : public capture_session
 	{
 	public:
 		video_capture(magewell_video_capture_pin* pin, HCHANNEL hChannel);
-		~video_capture();
+		~video_capture() override;
 
 	private:
 		magewell_video_capture_pin* pin;
 		log_data mLogData;
 		HANDLE mEvent;
 	};
+
+	// Eco only, the card writes each frame into one of a set of host buffers queued in advance, a thread waits for
+	// each to land, copies it out and queues the buffer again
+	class eco_video_capture final : public capture_session
+	{
+	public:
+		eco_video_capture(magewell_video_capture_pin* pin, HCHANNEL hChannel);
+		~eco_video_capture() override;
+
+	private:
+		static constexpr size_t frameCount{4};
+
+		void Run();
+		void Deliver(const MWCAP_VIDEO_ECO_CAPTURE_STATUS& status);
+		bool Queue(MWCAP_VIDEO_ECO_CAPTURE_FRAME* frame);
+		void OnSignalNotify();
+		void LogTimestamp(LONGLONG timestamp, int64_t now, DWORD length);
+
+		struct timestamp_stats
+		{
+			LONGLONG lastTimestamp{0};
+			int64_t lastArrival{0};
+			uint64_t count{0};
+			LONGLONG minInterval{LLONG_MAX};
+			LONGLONG maxInterval{LLONG_MIN};
+			LONGLONG sumInterval{0};
+			int64_t minArrivalInterval{LLONG_MAX};
+			int64_t maxArrivalInterval{LLONG_MIN};
+			int64_t sumArrivalInterval{0};
+			LONGLONG minAge{LLONG_MAX};
+			LONGLONG maxAge{LLONG_MIN};
+			LONGLONG sumAge{0};
+		};
+		timestamp_stats mTimestampStats{};
+
+		magewell_video_capture_pin* pin;
+		log_data mLogData;
+		HCHANNEL mChannel;
+		HANDLE mCaptureEvent{nullptr};
+		HANDLE mSignalEvent{nullptr};
+		HANDLE mExitEvent{nullptr};
+		HNOTIFY mSignalNotify{};
+		bool mStarted{false};
+		std::array<MWCAP_VIDEO_ECO_CAPTURE_FRAME, frameCount> mFrames{};
+		uint64_t mFramesDelivered{0};
+		std::thread mThread;
+	};
+
+	// starts the capture session for a USB or Eco card
+	std::unique_ptr<capture_session> CreateCaptureSession();
+	// stops the capture session, if any, and starts a new one with a capture buffer sized for the current format
+	void RestartCaptureSession();
 
 	pixel_format_by_bit_depth_subsampling mPixelFormatMatrix;
 	// Common - temp 
@@ -248,9 +320,11 @@ protected:
 	// the last bandwidth based format decision that was logged, so it is logged once per change
 	std::string mBandwidthDecision{};
 	std::unique_ptr<MediaSideDataDOVIMetadata> mDvSideData{std::make_unique<MediaSideDataDOVIMetadata>()};
-	// USB only
+	// USB and Eco
 	uint16_t mCaptureSessionId{0};
-	std::unique_ptr<video_capture> mVideoCapture;
+	std::unique_ptr<capture_session> mVideoCapture;
+	// Eco, set when the card reports a signal change so the frame waited for is not delivered and the signal reloads
+	std::atomic<bool> mVideoSignalChanged{false};
 };
 
 #endif

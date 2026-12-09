@@ -43,7 +43,8 @@ enum device_type : uint8_t
 	MW_USB_PLUS,
 	MW_USB_PRO,
 	MW_PRO,
-	BM_DECKLINK
+	BM_DECKLINK,
+	MW_ECO
 };
 
 inline const char* devicetype_to_name(device_type e)
@@ -54,6 +55,7 @@ inline const char* devicetype_to_name(device_type e)
 	case MW_USB_PRO: return "USB_PRO";
 	case MW_PRO: return "PRO";
 	case BM_DECKLINK: return "BM";
+	case MW_ECO: return "ECO";
 	default: return "unknown";
 	}
 }
@@ -877,11 +879,12 @@ public:
 		/*
 		 * Magewell PRO Video: WAITING, WAIT_COMPLETE, BUFFER_ALLOCATED, BUFFERING, BUFFERED, READING, READ, CONVERTED
 		 * Magewell PRO Audio: WAITING, WAIT_COMPLETE, BUFFERING, READING, READ, BUFFER_ALLOCATED, CONVERTED
-		 * Magewell USB: WAIT_COMPLETE, BUFFERING, READ, CONVERTED
+		 * Magewell USB, Magewell ECO Video: WAIT_COMPLETE, BUFFERING, READ, CONVERTED
+		 * Magewell ECO Audio: as Magewell PRO Audio
 		 * Decklink: WAIT_COMPLETE, BUFFER_ALLOCATED, READ, CONVERTED
 		 */
 		bool propagate;
-		if (mDeviceType == MW_PRO)
+		if (mDeviceType == MW_PRO || (mDeviceType == MW_ECO && !mVideo))
 		{
 			if (mVideo)
 			{
@@ -899,7 +902,7 @@ public:
 				metrics.m2.sample(mTs[CONVERTED] - mTs[BUFFER_ALLOCATED]);
 			}
 		}
-		else if (mDeviceType == MW_USB_PLUS || mDeviceType == MW_USB_PRO)
+		else if (mDeviceType == MW_USB_PLUS || mDeviceType == MW_USB_PRO || mDeviceType == MW_ECO)
 		{
 			propagate = metrics.m1.sample(mTs[READ] - mTs[BUFFERING]);
 			metrics.m2.sample(mTs[CONVERTED] - mTs[READ]);

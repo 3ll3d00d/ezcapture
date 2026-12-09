@@ -106,6 +106,71 @@ TEST(PIX, NoFallbacksRequired)
 	}
 }
 
+TEST(PIX, ProAndEcoUseProFormats)
+{
+	// Pro captures anything, an Eco card that did not say which formats it captures is treated the same
+	auto pro = generatePixelFormatMatrix(MW_PRO, {NV12.fourcc});
+	auto eco = generatePixelFormatMatrix(MW_ECO, {});
+	for (int i = 0; i < bitDepthCount; ++i)
+	{
+		for (int j = 0; j < subsamplingCount; ++j)
+		{
+			EXPECT_EQ(pro[i][j], proPixelFormats[i][j]);
+			EXPECT_EQ(eco[i][j], proPixelFormats[i][j]);
+		}
+	}
+}
+
+TEST(PIX, EcoReplacesRefusedFormats)
+{
+	// e.g. a card that captures 8-bit 4:2:2 only as UYVY and 10-bit 4:2:2 only as Y210
+	auto eco = generatePixelFormatMatrix(MW_ECO, {BGR24.fourcc, NV12.fourcc, P010.fourcc, UYVY.fourcc,
+	                                              Y210.fourcc, AYUV.fourcc});
+	EXPECT_EQ(eco[0][0], BGR24);
+	EXPECT_EQ(eco[0][1], UYVY);
+	EXPECT_EQ(eco[0][2], AYUV);
+	EXPECT_EQ(eco[0][3], NV12);
+	EXPECT_EQ(eco[1][0], Y210);
+	EXPECT_EQ(eco[1][1], Y210);
+	EXPECT_EQ(eco[1][3], P010);
+}
+
+TEST(Bandwidth, SkipsUnsupportedFallbacks)
+{
+	// P210 at 2160p60 needs ~2GB/s, P010 fits a Gen2 x4 link
+	EXPECT_EQ(fitToBandwidth(P210, 3840, 2160, 60.0, 1600e6), P010);
+	EXPECT_EQ(fitToBandwidth(P210, 3840, 2160, 60.0, 1600e6, {P210.fourcc, P010.fourcc}), P010);
+	// no supported fallback, keep the preferred format
+	EXPECT_EQ(fitToBandwidth(P210, 3840, 2160, 60.0, 1600e6, {P210.fourcc}), P210);
+	// AYUV falls back to BGR24 unless the card refuses it
+	EXPECT_EQ(fitToBandwidth(AYUV, 3840, 2160, 60.0, 1600e6), BGR24);
+	EXPECT_EQ(fitToBandwidth(AYUV, 3840, 2160, 60.0, 1600e6, {AYUV.fourcc, NV16.fourcc, NV12.fourcc}), NV16);
+}
+
+TEST(Device, Capabilities)
+{
+	EXPECT_TRUE(hasOnCardFrameStore(MW_PRO));
+	EXPECT_FALSE(hasOnCardFrameStore(MW_ECO));
+	EXPECT_FALSE(hasOnCardFrameStore(MW_USB_PRO));
+	EXPECT_FALSE(hasOnCardFrameStore(MW_USB_PLUS));
+
+	for (auto t : {MW_PRO, MW_ECO})
+	{
+		EXPECT_TRUE(hasDeviceClock(t));
+		EXPECT_TRUE(usesProAudio(t));
+		EXPECT_TRUE(isPcie(t));
+		EXPECT_FALSE(isUsb(t));
+	}
+	for (auto t : {MW_USB_PRO, MW_USB_PLUS})
+	{
+		EXPECT_FALSE(hasDeviceClock(t));
+		EXPECT_FALSE(usesProAudio(t));
+		EXPECT_FALSE(isPcie(t));
+		EXPECT_TRUE(isUsb(t));
+	}
+	EXPECT_STREQ(devicetype_to_name(MW_ECO), "ECO");
+}
+
 TEST(PIX, FirstFallback)
 {
 	auto pro = generatePixelFormatMatrix(MW_USB_PRO, {BGR24.fourcc, UYVY.fourcc, P010.fourcc});

@@ -79,7 +79,7 @@ protected:
 
 	int GetSamplesPerFrame() const
 	{
-		if (mFilter->GetDeviceType() == MW_PRO)
+		if (usesProAudio(mFilter->GetDeviceType()))
 		{
 			return MWCAP_AUDIO_SAMPLES_PER_FRAME;
 		}
