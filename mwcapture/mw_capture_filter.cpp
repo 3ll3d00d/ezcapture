@@ -91,6 +91,7 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 		else if (mci.wFamilyID == MW_FAMILY_ID_ECO_CAPTURE)
 		{
 			di.deviceType = MW_ECO;
+			di.productId = mci.wProductID;
 			di.serialNo = std::string{ mci.szBoardSerialNo };
 			MWCAP_ECO_CAPTURE_INFO info{};
 			const auto infoResult = MWGetFamilyInfoByIndex(i, &info, sizeof(MWCAP_ECO_CAPTURE_INFO));
@@ -270,6 +271,7 @@ magewell_capture_filter::magewell_capture_filter(LPUNKNOWN punk, HRESULT* phr) :
 			mDeviceInfo.linkWidth = diToUse->linkWidth;
 			mDeviceInfo.maxPayloadSize = diToUse->maxPayloadSize;
 			mDeviceInfo.maxReadRequestSize = diToUse->maxReadRequestSize;
+			mDeviceInfo.productId = diToUse->productId;
 			SnapHardwareDetails();
 		}
 		else
@@ -741,7 +743,7 @@ double magewell_capture_filter::GetCaptureBandwidth() const
 {
 	if (mDeviceInfo.deviceType == MW_ECO)
 	{
-		return ecoCaptureBandwidth(mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth);
+		return ecoCaptureBandwidth(mDeviceInfo.productId, mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth);
 	}
 	return isPcie(mDeviceInfo.deviceType)
 		       ? pcieCaptureBandwidth(mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth)

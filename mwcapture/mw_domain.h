@@ -121,13 +121,20 @@ const pixel_format_alternatives proBandwidthFallbacks = {
 	{NV16, {NV12}},
 };
 
-// Magewell rate the Eco Capture HDMI 4K M.2 DMA at ~1200MB/s per channel on PCIe 2.x and ~800MB/s on 1.x, below
-// what the Gen2 x4 link carries
-inline double ecoCaptureBandwidth(int64_t gen, int64_t lanes)
+// The lower of the PCIe link estimate and Magewell's per channel DMA rating. The HDMI 4K M.2 and Dual HDMI M.2 (Gen2
+// cards) are rated at ~1200MB/s on PCIe 2.x, ~800MB/s on 1.x. Newer cards, e.g. the HDMI 4K Plus M.2 (Gen3, no product
+// id in SDK 3.3.1.1596), at ~2400MB/s on 3.x, ~1600MB/s on 2.x and ~800MB/s on 1.x.
+inline double ecoCaptureBandwidth(int productId, int64_t gen, int64_t lanes)
 {
 	const auto link = pcieCaptureBandwidth(gen, lanes);
-	const auto dma = gen >= 2 ? 1200e6 : 800e6;
-	return link > 0.0 ? std::min(link, dma) : 0.0;
+	if (link <= 0.0)
+	{
+		return 0.0;
+	}
+	const auto gen2Card = productId == MWCAP_PRODUCT_ID_ECO_CAPTURE_DUAL_HDMI_M2
+		|| productId == MWCAP_PRODUCT_ID_ECO_CAPTURE_HDMI_4K_M2;
+	const auto dma = gen <= 1 ? 800e6 : gen2Card ? 1200e6 : gen == 2 ? 1600e6 : 2400e6;
+	return std::min(link, dma);
 }
 
 // the first of the preferred format and its fallbacks that fits in the bandwidth, the last fallback if none do. A
@@ -372,6 +379,8 @@ struct device_info
 	int16_t maxReadRequestSize{-1};
 	// usb pro only
 	int16_t fanSpeed{-1};
+	// MWCAP_PRODUCT_ID
+	int productId{0};
 };
 
 struct captured_frame

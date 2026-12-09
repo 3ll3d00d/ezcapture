@@ -149,12 +149,18 @@ TEST(Bandwidth, SkipsUnsupportedFallbacks)
 
 TEST(Bandwidth, EcoIsLimitedByDma)
 {
-	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(2, 4), 1200e6);
-	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(1, 4), 800e6);
-	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(2, 1), 400e6);
-	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(0, 0), 0.0);
-	// BGR24 at 2160p60 fits a Gen2 x4 Pro card but not an Eco card
-	EXPECT_EQ(fitToBandwidth(BGR24, 3840, 2160, 60.0, ecoCaptureBandwidth(2, 4)), NV16);
+	constexpr auto hdmi4k = MWCAP_PRODUCT_ID_ECO_CAPTURE_HDMI_4K_M2;
+	constexpr auto unknown = 0x156; // e.g. HDMI 4K Plus M.2, not in the SDK
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(hdmi4k, 2, 4), 1200e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(hdmi4k, 1, 4), 800e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(hdmi4k, 2, 1), 400e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(hdmi4k, 0, 0), 0.0);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(unknown, 3, 4), 2400e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(unknown, 2, 4), 1600e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(unknown, 1, 4), 800e6);
+	// BGR24 at 2160p60 fits a Gen2 x4 Pro or 4K Plus card but not an HDMI 4K M.2
+	EXPECT_EQ(fitToBandwidth(BGR24, 3840, 2160, 60.0, ecoCaptureBandwidth(hdmi4k, 2, 4)), NV16);
+	EXPECT_EQ(fitToBandwidth(BGR24, 3840, 2160, 60.0, ecoCaptureBandwidth(unknown, 2, 4)), BGR24);
 }
 
 TEST(Device, Capabilities)
