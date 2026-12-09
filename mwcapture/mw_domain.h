@@ -121,6 +121,15 @@ const pixel_format_alternatives proBandwidthFallbacks = {
 	{NV16, {NV12}},
 };
 
+// Magewell rate the Eco Capture HDMI 4K M.2 DMA at ~1200MB/s per channel on PCIe 2.x and ~800MB/s on 1.x, below
+// what the Gen2 x4 link carries
+inline double ecoCaptureBandwidth(int64_t gen, int64_t lanes)
+{
+	const auto link = pcieCaptureBandwidth(gen, lanes);
+	const auto dma = gen >= 2 ? 1200e6 : 800e6;
+	return link > 0.0 ? std::min(link, dma) : 0.0;
+}
+
 // the first of the preferred format and its fallbacks that fits in the bandwidth, the last fallback if none do. A
 // fallback whose fourcc is not in supported is skipped, an empty supported means every format can be captured.
 inline pixel_format fitToBandwidth(const pixel_format& preferred, int cx, int cy, double fps, double bandwidth,

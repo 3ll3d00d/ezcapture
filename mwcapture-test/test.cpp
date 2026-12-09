@@ -147,6 +147,16 @@ TEST(Bandwidth, SkipsUnsupportedFallbacks)
 	EXPECT_EQ(fitToBandwidth(AYUV, 3840, 2160, 60.0, 1600e6, {AYUV.fourcc, NV16.fourcc, NV12.fourcc}), NV16);
 }
 
+TEST(Bandwidth, EcoIsLimitedByDma)
+{
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(2, 4), 1200e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(1, 4), 800e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(2, 1), 400e6);
+	EXPECT_DOUBLE_EQ(ecoCaptureBandwidth(0, 0), 0.0);
+	// BGR24 at 2160p60 fits a Gen2 x4 Pro card but not an Eco card
+	EXPECT_EQ(fitToBandwidth(BGR24, 3840, 2160, 60.0, ecoCaptureBandwidth(2, 4)), NV16);
+}
+
 TEST(Device, Capabilities)
 {
 	EXPECT_TRUE(hasOnCardFrameStore(MW_PRO));

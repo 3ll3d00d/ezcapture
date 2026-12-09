@@ -739,6 +739,10 @@ device_type magewell_capture_filter::GetDeviceType() const
 
 double magewell_capture_filter::GetCaptureBandwidth() const
 {
+	if (mDeviceInfo.deviceType == MW_ECO)
+	{
+		return ecoCaptureBandwidth(mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth);
+	}
 	return isPcie(mDeviceInfo.deviceType)
 		       ? pcieCaptureBandwidth(mDeviceInfo.linkSpeed, mDeviceInfo.linkWidth)
 		       : usbCaptureBandwidth(mDeviceInfo.linkSpeed);
