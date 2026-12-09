@@ -16,11 +16,14 @@
 #include <streams.h>
 
 #include "web_api.h"
+#include "pattern_state.h"
 #include "status_snapshot.h"
 #include "web_json.h"
 #include "web_page.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 
 namespace
@@ -119,6 +122,9 @@ namespace
 
 namespace
 {
+	constexpr std::string_view patternSignals[] = {"sdr709", "sdr2020", "hdr10", "hlg"};
+	constexpr std::string_view patternRanges[] = {"full", "limited"};
+
 	constexpr control_def controls[] = {
 		{"refresh_rate_switch", control_type::BOOLEAN, control_applies::NOW},
 		{"hdr_profile_switch", control_type::BOOLEAN, control_applies::NOW},
@@ -129,6 +135,16 @@ namespace
 		{"metrics_enabled", control_type::BOOLEAN, control_applies::NEXT_LOAD},
 		{"metrics_port", control_type::INTEGER, control_applies::NEXT_LOAD, 1, 65535},
 		{"metrics_bind_address", control_type::STRING, control_applies::NEXT_LOAD, 1, 63},
+		{"pattern_width", control_type::INTEGER, control_applies::NOW, 640, 7680},
+		{"pattern_height", control_type::INTEGER, control_applies::NOW, 480, 4320},
+		{"pattern_fps_millihz", control_type::INTEGER, control_applies::NOW, 23976, 120000},
+		{"pattern_signal", control_type::STRING, control_applies::NOW, 1, 16, patternSignals},
+		{"pattern_range", control_type::STRING, control_applies::NOW, 1, 16, patternRanges},
+		{"pattern_max_luminance", control_type::INTEGER, control_applies::NOW, 100, 10000},
+		{"pattern_idle_timeout_s", control_type::INTEGER, control_applies::NOW, 0, 86400},
+		{"pattern_resolve_enabled", control_type::BOOLEAN, control_applies::NOW},
+		{"pattern_resolve_host", control_type::STRING, control_applies::NOW, 1, 253},
+		{"pattern_resolve_port", control_type::INTEGER, control_applies::NOW, 1, 65535},
 	};
 
 	void write_value(web_json::writer& w, const control_value& v)
@@ -150,6 +166,15 @@ namespace
 		{
 			w.key("min").value(def.min);
 			w.key("max").value(def.max);
+		}
+		if (!def.options.empty())
+		{
+			w.key("options").begin_array();
+			for (const auto& o : def.options)
+			{
+				w.value(o);
+			}
+			w.end_array();
 		}
 		w.key("applies").value(to_string(def.applies));
 		w.key("pending_reload").value(target.ControlPending(def));
@@ -260,13 +285,28 @@ std::optional<control_value> to_control_value(const control_def& def, const web_
 				error = std::format("{} must be a string", def.name);
 				return std::nullopt;
 			}
+			if (!def.options.empty())
+			{
+				if (std::ranges::find(def.options, std::string_view{value.s}) == def.options.end())
+				{
+					std::string allowed;
+					for (const auto& o : def.options)
+					{
+						allowed += allowed.empty() ? "" : ", ";
+						allowed += o;
+					}
+					error = std::format("{} must be one of {}", def.name, allowed);
+					return std::nullopt;
+				}
+				return value.s;
+			}
 			const auto len = static_cast<int64_t>(value.s.size());
 			if (len < def.min || len > def.max)
 			{
 				error = std::format("{} must be {} to {} characters", def.name, def.min, def.max);
 				return std::nullopt;
 			}
-			// the only string control is an address: digits, letters, '.', ':', '-', '[' and ']'
+			// a string control without options is an address: digits, letters, '.', ':', '-', '[' and ']'
 			for (const char c : value.s)
 			{
 				if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
@@ -571,6 +611,11 @@ http_response web_api::Handle(const http_request& request) const
 		return unauthorised(result == access::BAD_TOKEN);
 	}
 
+	if (resource == "pattern" || resource.starts_with("pattern/"))
+	{
+		return Pattern(request, *reg, resource);
+	}
+
 	std::lock_guard lock{reg->lock};
 	if (reg->target == nullptr)
 	{
@@ -691,4 +736,332 @@ http_response web_api::Control(const http_request& request, web_registration& re
 	http_response r;
 	r.body = w.take();
 	return no_store(std::move(r));
+}
+
+namespace
+{
+	constexpr int64_t maxPatternWaitMs{5000};
+
+	void write_status_fields(web_json::writer& w, const pattern_status& st)
+	{
+		w.key("active").value(st.active);
+		if (st.active)
+		{
+			w.key("source").value(to_string(st.source));
+			w.key("seq").value(st.seq);
+		}
+		else
+		{
+			w.key("source").null();
+			w.key("seq").null();
+		}
+		w.key("delivered_seq").value(st.active && st.deliveredSeq > 0 ? std::optional{st.deliveredSeq} : std::nullopt);
+	}
+
+	http_response pattern_document(const pattern_state& state)
+	{
+		const auto st = state.Status();
+		const auto cfg = state.Config();
+		const auto showing = state.Showing();
+		web_json::writer w;
+		w.begin_object();
+		write_status_fields(w, st);
+		if (showing)
+		{
+			w.key("pattern").begin_object();
+			w.key("rgb").begin_array();
+			for (const auto v : showing->rgb)
+			{
+				w.value(static_cast<int>(v));
+			}
+			w.end_array();
+			w.key("background").begin_array();
+			for (const auto v : showing->background)
+			{
+				w.value(static_cast<int>(v));
+			}
+			w.end_array();
+			w.key("bits").value(static_cast<int>(showing->bits));
+			w.key("x").value(showing->x);
+			w.key("y").value(showing->y);
+			w.key("w").value(showing->w);
+			w.key("h").value(showing->h);
+			w.end_object();
+		}
+		else
+		{
+			w.key("pattern").null();
+		}
+		w.key("format").begin_object();
+		w.key("width").value(cfg.width);
+		w.key("height").value(cfg.height);
+		w.key("fps").value(cfg.fpsMillihz / 1000.0);
+		w.key("signal").value(to_string(cfg.signal));
+		w.key("range").value(cfg.fullRange ? "full" : "limited");
+		w.key("max_luminance").value(cfg.maxLuminance);
+		w.end_object();
+		w.key("resolve").value(to_string(st.resolve));
+		w.key("error").value_or_null(st.error);
+		w.end_object();
+		http_response r;
+		r.body = w.take();
+		return no_store(std::move(r));
+	}
+
+	http_response pattern_conflict(const pattern_state& state)
+	{
+		return json_error(409, "conflict",
+		                  std::format("Pattern mode is in use by {}, stop it first",
+		                              to_string(state.Status().source)));
+	}
+}
+
+std::optional<std::string> query_value(std::string_view query, std::string_view name)
+{
+	while (!query.empty())
+	{
+		const auto amp = query.find('&');
+		const auto item = query.substr(0, amp);
+		const auto eq = item.find('=');
+		if (item.substr(0, eq) == name)
+		{
+			return std::string{eq == std::string_view::npos ? std::string_view{} : item.substr(eq + 1)};
+		}
+		if (amp == std::string_view::npos)
+		{
+			break;
+		}
+		query.remove_prefix(amp + 1);
+	}
+	return std::nullopt;
+}
+
+std::optional<pattern> to_pattern(std::string_view body, std::string& error)
+{
+	const auto members = web_json::parse_object(body);
+	if (!members)
+	{
+		error = R"(Send a JSON object such as {"rgb": [940, 940, 940], "bits": 10})";
+		return std::nullopt;
+	}
+	const web_json::member* rgb = nullptr;
+	const web_json::member* background = nullptr;
+	std::optional<double> bits;
+	double geometry[4]{0.0, 0.0, 1.0, 1.0};
+	constexpr std::string_view geometryKeys[4]{"x", "y", "w", "h"};
+	for (const auto& m : *members)
+	{
+		if (m.key == "rgb")
+		{
+			rgb = &m;
+			continue;
+		}
+		if (m.key == "background")
+		{
+			background = &m;
+			continue;
+		}
+		const bool isBits = m.key == "bits";
+		const auto g = std::ranges::find(geometryKeys, std::string_view{m.key});
+		if (!isBits && g == std::end(geometryKeys))
+		{
+			error = std::format("{} is not a pattern field, use rgb, background, bits, x, y, w and h", m.key);
+			return std::nullopt;
+		}
+		if (m.array || m.values.size() != 1 || m.values[0].type != web_json::scalar::NUMBER)
+		{
+			error = std::format("{} must be a number", m.key);
+			return std::nullopt;
+		}
+		const auto v = m.values[0].n;
+		if (isBits)
+		{
+			if (v != 8.0 && v != 10.0 && v != 12.0)
+			{
+				error = "bits must be 8, 10 or 12";
+				return std::nullopt;
+			}
+			bits = v;
+		}
+		else
+		{
+			if (!(v >= 0.0 && v <= 1.0))
+			{
+				error = std::format("{} must be from 0 to 1", m.key);
+				return std::nullopt;
+			}
+			geometry[g - std::begin(geometryKeys)] = v;
+		}
+	}
+	if (rgb == nullptr)
+	{
+		error = "rgb is required";
+		return std::nullopt;
+	}
+	pattern p;
+	// fractions are kept as 16-bit code values
+	p.bits = bits ? static_cast<uint8_t>(*bits) : 16;
+	const auto max = static_cast<double>(p.max_value());
+	auto read = [&](const web_json::member& m, std::array<uint16_t, 3>& out)
+	{
+		if (!m.array || m.values.size() != 3)
+		{
+			error = std::format("{} must be an array of 3 numbers", m.key);
+			return false;
+		}
+		for (size_t i = 0; i < 3; ++i)
+		{
+			const auto& v = m.values[i];
+			if (v.type != web_json::scalar::NUMBER)
+			{
+				error = std::format("{} must be an array of 3 numbers", m.key);
+				return false;
+			}
+			if (!bits)
+			{
+				if (!(v.n >= 0.0 && v.n <= 1.0))
+				{
+					error = std::format("{} values must be from 0 to 1 when bits is not given", m.key);
+					return false;
+				}
+				out[i] = static_cast<uint16_t>(std::lround(v.n * max));
+			}
+			else
+			{
+				if (!(v.n >= 0.0 && v.n <= max) || v.n != std::floor(v.n))
+				{
+					error = std::format("{} values must be whole numbers from 0 to {}", m.key, p.max_value());
+					return false;
+				}
+				out[i] = static_cast<uint16_t>(v.n);
+			}
+		}
+		return true;
+	};
+	if (!read(*rgb, p.rgb))
+	{
+		return std::nullopt;
+	}
+	if (background != nullptr && !read(*background, p.background))
+	{
+		return std::nullopt;
+	}
+	p.x = geometry[0];
+	p.y = geometry[1];
+	p.w = geometry[2];
+	p.h = geometry[3];
+	return p;
+}
+
+http_response web_api::Pattern(const http_request& request, web_registration& reg, std::string_view resource)
+{
+	std::shared_ptr<pattern_state> state;
+	{
+		std::lock_guard lock{reg.lock};
+		if (reg.target == nullptr)
+		{
+			return json_error(404, "unknown_filter", "No such filter");
+		}
+		state = reg.target->Pattern();
+	}
+	if (!state)
+	{
+		return json_error(404, "not_supported", "This filter has no pattern generator");
+	}
+	const auto action = resource == "pattern" ? std::string_view{} : resource.substr(8);
+	if (!action.empty() && action != "start" && action != "stop")
+	{
+		return json_error(404, "not_found", "No such path");
+	}
+	const bool get = request.method == "GET" || request.method == "HEAD";
+	if (get)
+	{
+		if (!action.empty())
+		{
+			return json_error(405, "method_not_allowed", "Use POST");
+		}
+		return pattern_document(*state);
+	}
+	if (action.empty())
+	{
+		if (request.method != "PUT" && request.method != "POST" && request.method != "DELETE")
+		{
+			return json_error(405, "method_not_allowed", "Use GET, PUT, POST or DELETE");
+		}
+	}
+	else if (request.method != "PUT" && request.method != "POST")
+	{
+		return json_error(405, "method_not_allowed", "Use POST");
+	}
+	// a change always needs the token, see Control
+	const auto presented = BearerToken(request.authorization);
+	if (!TokenMatches(presented, reg.token))
+	{
+		return unauthorised(!presented.empty());
+	}
+
+	if (request.method == "DELETE" || action == "stop")
+	{
+		// a manual override, it stops a session whoever started it
+		state->StopAny();
+		return pattern_document(*state);
+	}
+	if (action == "start")
+	{
+		const auto result = state->Start(pattern_source::HTTP);
+		if (result == pattern_state::result::CONFLICT)
+		{
+			return pattern_conflict(*state);
+		}
+		if (result == pattern_state::result::SHUTDOWN)
+		{
+			return json_error(503, "unavailable", "The filter is closing");
+		}
+		return pattern_document(*state);
+	}
+
+	std::string error;
+	const auto p = to_pattern(request.body, error);
+	if (!p)
+	{
+		return json_error(400, "bad_value", error);
+	}
+	int64_t waitMs = 0;
+	if (const auto wait = query_value(request.query, "wait"))
+	{
+		const auto parsed = web_json::parse_scalar(*wait);
+		if (!parsed || parsed->type != web_json::scalar::NUMBER || parsed->n < 0.0 || parsed->n != std::floor(parsed->n))
+		{
+			return json_error(400, "bad_value", "wait must be a whole number of milliseconds");
+		}
+		waitMs = std::min(static_cast<int64_t>(std::min(parsed->n, 1.0e9)), maxPatternWaitMs);
+	}
+	uint64_t seq = 0;
+	const auto result = state->Show(*p, pattern_source::HTTP, &seq);
+	if (result == pattern_state::result::CONFLICT)
+	{
+		return pattern_conflict(*state);
+	}
+	if (result == pattern_state::result::SHUTDOWN)
+	{
+		return json_error(503, "unavailable", "The filter is closing");
+	}
+	if (waitMs > 0)
+	{
+		switch (state->WaitDelivered(seq, std::chrono::milliseconds{waitMs}))
+		{
+		case pattern_state::wait_result::DELIVERED:
+			break;
+		case pattern_state::wait_result::TIMEOUT:
+			return json_error(504, "not_delivered", std::format("The pattern was not delivered within {} ms", waitMs));
+		case pattern_state::wait_result::STOPPED:
+			{
+				const auto st = state->Status();
+				return json_error(409, "stopped", st.error.empty()
+					                                  ? std::string{"Pattern mode ended before the pattern was delivered"}
+					                                  : "Pattern mode ended: " + st.error);
+			}
+		}
+	}
+	return pattern_document(*state);
 }

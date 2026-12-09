@@ -364,6 +364,14 @@ HRESULT status_snapshot::Reload(dv_status* payload)
 	return S_OK;
 }
 
+HRESULT status_snapshot::ReloadPattern(pattern_status* payload)
+{
+	std::lock_guard lock{mLock};
+	mPattern = *payload;
+	Changed();
+	return S_OK;
+}
+
 HRESULT status_snapshot::OnFilterStopped()
 {
 	SetRunState(filter_run_state::STOPPED);
@@ -482,6 +490,7 @@ std::string status_snapshot::ToJson(const std::string& id, const std::string& na
 	const auto fps = mMeasuredFps;
 	const auto headroom = mHeadroom;
 	const auto controls = mControls;
+	const auto pat = mPattern;
 	const auto signalChanges = mSignalChanges;
 	const auto overrunWindows = mOverrunWindows;
 	lock.unlock();
@@ -697,6 +706,23 @@ std::string status_snapshot::ToJson(const std::string& id, const std::string& na
 	w.key("bind_address").value_or_null(controls.metricsBindAddress);
 	w.key("port").value(positive(static_cast<uint64_t>(controls.metricsPort)));
 	w.key("status_text").value_or_null(controls.metricsStatus);
+	w.end_object();
+
+	w.key("pattern").begin_object();
+	w.key("active").value(pat.active);
+	if (pat.active)
+	{
+		w.key("source").value(to_string(pat.source));
+		w.key("seq").value(pat.seq);
+	}
+	else
+	{
+		w.key("source").null();
+		w.key("seq").null();
+	}
+	w.key("delivered_seq").value(pat.active && pat.deliveredSeq > 0 ? std::optional{pat.deliveredSeq} : std::nullopt);
+	w.key("resolve").value(to_string(pat.resolve));
+	w.key("error").value_or_null(pat.error);
 	w.end_object();
 
 	w.key("counters").begin_object();

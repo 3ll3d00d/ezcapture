@@ -26,9 +26,14 @@ td:last-child{text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabul
 #msg{margin:16px;padding:10px 12px;border-radius:8px;border:1px solid var(--bad);color:var(--bad);display:none}
 footer{padding:0 16px 16px;color:var(--muted);font-size:12px}
 #cards{display:contents}
-#settings label{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 0}
-#settings input[type=number],#settings input[type=text]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 6px;width:9em;text-align:right}
-#settings input:disabled{opacity:.6}
+#settings label,#pattern label{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 0}
+#settings input[type=number],#settings input[type=text],#pattern input[type=number],#pattern input[type=text],#pattern select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 6px;width:9em;text-align:right}
+#settings input:disabled,#pattern input:disabled,#pattern select:disabled,#pattern button:disabled{opacity:.6}
+#pattern-preview{position:relative;aspect-ratio:16/9;border:1px solid var(--line);border-radius:6px;margin:6px 0;overflow:hidden}
+#pattern-window{position:absolute}
+#pattern-buttons{display:flex;gap:8px;margin:6px 0}
+#pattern button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 12px;cursor:pointer}
+#pattern-msg{min-height:1.2em;font-size:12px;color:var(--bad)}
 .hint{color:var(--muted);font-size:12px}
 .pending{color:var(--warn);font-size:12px}
 #settings-msg{min-height:1.2em;font-size:12px;color:var(--bad)}
@@ -46,7 +51,12 @@ footer{padding:0 16px 16px;color:var(--muted);font-size:12px}
   <div class="chips" id="chips"></div>
 </header>
 <div id="msg"></div>
-<main id="main"><div id="cards"></div><section id="settings" hidden><h2>Settings</h2><div id="controls"></div><div id="settings-msg"></div></section></main>
+<main id="main"><div id="cards"></div>
+<section id="pattern" hidden><h2>Pattern generator</h2><table id="pattern-status"></table>
+<div id="pattern-preview" title="Approximate, code values shown as sRGB"><div id="pattern-window"></div></div>
+<div id="pattern-buttons"><button id="pattern-start">Start</button><button id="pattern-stop">Stop</button></div>
+<div id="pattern-controls"></div><div id="pattern-msg"></div></section>
+<section id="settings" hidden><h2>Settings</h2><div id="controls"></div><div id="settings-msg"></div></section></main>
 <footer id="foot"></footer>
 <script>
 "use strict";
@@ -104,7 +114,8 @@ function render(d) {
     chip(d.filter.state, d.filter.state === "running" ? "ok" : "warn"),
     chip(s.signal ? s.video_mode : "no signal", s.signal ? "ok" : "bad"),
     ...(s.dynamic_range ? [chip(s.dynamic_range.toUpperCase())] : []),
-    chip(s.audio === "none" ? "no audio" : s.audio + (s.audio_channels ? " " + s.audio_channels + "ch" : "")));
+    chip(s.audio === "none" ? "no audio" : s.audio + (s.audio_channels ? " " + s.audio_channels + "ch" : "")),
+    ...(d.pattern && d.pattern.active ? [chip("pattern mode: " + d.pattern.source, "warn")] : []));
   renderControls(d);
   document.getElementById("cards").replaceChildren(...historyCards(d), ...sections.map(([title, pick]) => {
     const sec = el("section"), table = el("table");
@@ -126,7 +137,9 @@ function controlValue(d, name) {
   if (name in d.controls) return d.controls[name];
   if (name === "metrics_port") return d.metrics.port;
   if (name === "metrics_bind_address") return d.metrics.bind_address;
-  return null;
+  // not in the state document, the value from the controls list (updated when changed here)
+  const c = controlDefs && controlDefs.find(c => c.name === name);
+  return c ? c.value : null;
 }
 
 async function loadControls() {
@@ -140,14 +153,17 @@ async function loadControls() {
 
 // built once per filter so typing is not interrupted by the refresh, render only updates the values
 function buildControls() {
-  const box = document.getElementById("controls");
+  const box = document.getElementById("controls"), patternBox = document.getElementById("pattern-controls");
   box.replaceChildren();
+  patternBox.replaceChildren();
   for (const c of controlDefs) {
-    const row = el("label"), text = el("span", label(c.name));
-    const input = el("input");
+    const isPattern = c.name.startsWith("pattern_");
+    const row = el("label"), text = el("span", label(isPattern ? c.name.slice(8) : c.name));
+    const input = el(c.options ? "select" : "input");
     input.dataset.name = c.name;
     input.disabled = !token;
-    if (c.type === "boolean") input.type = "checkbox";
+    if (c.options) for (const o of c.options) { const opt = el("option", o); opt.value = o; input.append(opt); }
+    else if (c.type === "boolean") input.type = "checkbox";
     else if (c.type === "integer") { input.type = "number"; input.min = c.min; input.max = c.max; input.step = 1; }
     else input.type = "text";
     input.addEventListener("change", () => setControl(c, input));
@@ -156,7 +172,7 @@ function buildControls() {
     if (c.applies !== "now") left.append(el("div", "applies " + appliesHint[c.applies], "hint"));
     if (c.pending_reload) left.append(el("div", "changed, not yet in effect", "pending"));
     row.append(left, input);
-    box.append(row);
+    (isPattern ? patternBox : box).append(row);
   }
   if (!token) document.getElementById("settings-msg").textContent = "Open the link from the property page to change settings.";
   document.getElementById("settings").hidden = false;
@@ -164,7 +180,7 @@ function buildControls() {
 
 function renderControls(d) {
   if (!controlDefs) return;
-  for (const input of document.querySelectorAll("#controls input")) {
+  for (const input of document.querySelectorAll("#controls input, #pattern-controls input, #pattern-controls select")) {
     if (document.activeElement === input) continue;
     const v = controlValue(d, input.dataset.name);
     if (input.type === "checkbox") input.checked = !!v;
@@ -180,6 +196,7 @@ async function setControl(c, input) {
       {method: "PUT", headers: {...headers, "Content-Type": "application/json"}, body: JSON.stringify({value})});
     const body = await r.json();
     msg.textContent = r.ok ? "" : body.message || ("Error " + r.status);
+    if (r.ok) c.value = body.value;
     if (r.ok && body.pending_reload !== c.pending_reload) await loadControls();
   } catch (e) { msg.textContent = "The setting was not saved, the filter is not running."; }
   input.blur();
@@ -252,6 +269,57 @@ function historyCards(d) {
   return cards;
 }
 
+// the pattern generator card, from GET .../pattern
+async function loadPattern() {
+  const sec = document.getElementById("pattern");
+  try {
+    const r = await fetch("api/v1/filters/" + encodeURIComponent(filterId) + "/pattern", {headers, cache: "no-store"});
+    if (r.status === 404) { sec.hidden = true; return; }
+    if (!r.ok) return;
+    renderPattern(await r.json());
+    sec.hidden = false;
+  } catch (e) { /* poll reports it */ }
+}
+
+// code values shown as sRGB, only a rough preview
+function css(rgb, bits) {
+  const max = (1 << bits) - 1;
+  return "rgb(" + rgb.map(v => Math.round(v / max * 255)).join(",") + ")";
+}
+
+function renderPattern(p) {
+  const f = p.format, table = document.getElementById("pattern-status");
+  const rows = {
+    active: p.active ? "yes (" + p.source + ")" : "no", resolve: p.resolve,
+    format: f.width + "x" + f.height + " @ " + f.fps + " Hz, " + f.signal + ", " + f.range,
+    pattern: p.pattern ? p.pattern.rgb.join(", ") + " on " + p.pattern.background.join(", ") + " (" + p.pattern.bits + " bit)" : null,
+    seq: p.seq, delivered_seq: p.delivered_seq, error: p.error,
+  };
+  table.replaceChildren(...Object.entries(rows).map(([k, v]) => {
+    const tr = el("tr");
+    tr.append(el("td", label(k)), v === null || v === undefined ? el("td", "\u2013", "null") : el("td", String(v)));
+    return tr;
+  }));
+  const preview = document.getElementById("pattern-preview"), win = document.getElementById("pattern-window");
+  preview.style.background = p.pattern ? css(p.pattern.background, p.pattern.bits) : "transparent";
+  win.hidden = !p.pattern;
+  if (p.pattern) {
+    const q = p.pattern;
+    Object.assign(win.style, {left: q.x * 100 + "%", top: q.y * 100 + "%", width: q.w * 100 + "%", height: q.h * 100 + "%", background: css(q.rgb, q.bits)});
+  }
+  for (const id of ["pattern-start", "pattern-stop"]) document.getElementById(id).disabled = !token;
+}
+
+async function patternAction(action) {
+  const msg = document.getElementById("pattern-msg");
+  try {
+    const r = await fetch("api/v1/filters/" + encodeURIComponent(filterId) + "/pattern/" + action, {method: "POST", headers});
+    const body = await r.json();
+    msg.textContent = r.ok ? "" : body.message || ("Error " + r.status);
+    if (r.ok) renderPattern(body);
+  } catch (e) { msg.textContent = "The filter is not running."; }
+}
+
 function message(text) { const m = document.getElementById("msg"); m.textContent = text; m.style.display = text ? "block" : "none"; }
 
 async function poll() {
@@ -261,7 +329,7 @@ async function poll() {
       {headers: {...headers, ...(etag ? {"If-None-Match": etag} : {})}, cache: "no-store"});
     if (r.status === 401) { message("Open this page with the link from the filter's property page, it includes the access token."); }
     else if (r.status === 404) { message("The filter is not loaded."); etag = ""; controlDefs = null; await loadFilters(); }
-    else if (r.ok) { etag = r.headers.get("ETag") || ""; message(""); if (!controlDefs) await loadControls(); render(await r.json()); }
+    else if (r.ok) { etag = r.headers.get("ETag") || ""; message(""); if (!controlDefs) await loadControls(); render(await r.json()); loadPattern(); }
     else if (r.status !== 304) { message("Error " + r.status); }
   } catch (e) {
     message("The filter is not running (the player may have closed it).");
@@ -283,6 +351,8 @@ async function loadFilters() {
   } catch (e) { /* poll reports it */ }
 }
 
+document.getElementById("pattern-start").addEventListener("click", () => patternAction("start"));
+document.getElementById("pattern-stop").addEventListener("click", () => patternAction("stop"));
 document.getElementById("filter").addEventListener("change", e => { filterId = e.target.value; etag = ""; controlDefs = null; poll(); loadHistory(); });
 loadFilters().then(() => { poll(); loadHistory(); });
 </script>

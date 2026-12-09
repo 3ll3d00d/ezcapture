@@ -8,6 +8,8 @@ add_library(common STATIC
     capture_pin.cpp
     metrics.cpp
     modeswitcher.cpp
+    pattern_state.cpp
+    resolve_client.cpp
     signalinfo.cpp
     status_snapshot.cpp
     video_capture_pin.cpp
@@ -21,6 +23,8 @@ target_include_directories(common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # quill is PUBLIC because logging.h/metrics.h include it; prometheus-cpp is only used by metrics.cpp and civetweb
 # (which prometheus-cpp::pull also uses) only by web_server.cpp
 target_link_libraries(common PUBLIC directshow_baseclasses quill::quill PRIVATE prometheus-cpp::pull civetweb::civetweb)
+# resolve_client.cpp uses Winsock; it also says so with #pragma comment(lib) so the MSBuild projects link it too
+target_link_libraries(common PUBLIC ws2_32)
 
 target_compile_definitions(common PRIVATE
     _CRT_SECURE_NO_WARNINGS

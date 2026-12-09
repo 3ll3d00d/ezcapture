@@ -1036,6 +1036,26 @@ HRESULT CSignalInfoProp::ReloadV3(latency_stats* payload)
 	return S_OK;
 }
 
+HRESULT CSignalInfoProp::ReloadPattern(pattern_status* payload)
+{
+	if (PostToUiThread([this, p = *payload]() mutable { ReloadPattern(&p); }))
+	{
+		return S_OK;
+	}
+	// the output box says why the input is being ignored
+	WCHAR buffer[64];
+	if (payload->active)
+	{
+		_snwprintf_s(buffer, _TRUNCATE, L"Video Output (Pattern mode: %hs)", to_string(payload->source));
+	}
+	else
+	{
+		_snwprintf_s(buffer, _TRUNCATE, L"Video Output");
+	}
+	set_text(m_Dlg, IDC_VIDEO_OUTPUT_BOX, buffer);
+	return S_OK;
+}
+
 HRESULT CSignalInfoProp::ReloadVHeadroom(video_headroom* payload)
 {
 	if (PostToUiThread([this, p = *payload]() mutable { ReloadVHeadroom(&p); }))

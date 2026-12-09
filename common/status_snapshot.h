@@ -112,6 +112,7 @@ public:
 		return S_OK;
 	}
 	HRESULT OnFilterStopped() override;
+	HRESULT ReloadPattern(pattern_status* payload) override;
 
 	void SetRunState(filter_run_state state);
 
@@ -183,6 +184,7 @@ protected:
 	double mMeasuredFps{0.0};
 	video_headroom mHeadroom{};
 	status_controls mControls{};
+	pattern_status mPattern{};
 	summary_listener mListener;
 	status_summary mLastSummary{};
 	filter_run_state mLastState{filter_run_state::STOPPED};

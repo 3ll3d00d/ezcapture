@@ -306,6 +306,47 @@ capture_filter::capture_filter(LPCTSTR pName, LPUNKNOWN punk, HRESULT* phr, CLSI
 		{
 			mWebConfig.notifyUrl = to_narrow(res.GetValue());
 		}
+		// a value outside a control's range (e.g. edited by hand) is ignored
+		auto loadInt = [&key](const wchar_t* regKey, std::string_view control, auto& target)
+		{
+			if (auto res = key.TryGetDwordValue(regKey))
+			{
+				const auto* def = find_control(control);
+				const auto v = static_cast<int64_t>(res.GetValue());
+				if (def != nullptr && v >= def->min && v <= def->max)
+				{
+					target = static_cast<std::remove_reference_t<decltype(target)>>(v);
+				}
+			}
+		};
+		loadInt(patternWidthRegKey, "pattern_width", mPatternConfig.width);
+		loadInt(patternHeightRegKey, "pattern_height", mPatternConfig.height);
+		loadInt(patternFpsMillihzRegKey, "pattern_fps_millihz", mPatternConfig.fpsMillihz);
+		loadInt(patternMaxLuminanceRegKey, "pattern_max_luminance", mPatternConfig.maxLuminance);
+		loadInt(patternIdleTimeoutRegKey, "pattern_idle_timeout_s", mPatternIdleTimeoutS);
+		loadInt(patternResolvePortRegKey, "pattern_resolve_port", mPatternResolvePort);
+		if (auto res = key.TryGetStringValue(patternSignalRegKey))
+		{
+			if (auto sig = parse_pattern_signal(to_narrow(res.GetValue())))
+			{
+				mPatternConfig.signal = *sig;
+			}
+		}
+		if (auto res = key.TryGetStringValue(patternRangeRegKey))
+		{
+			mPatternConfig.fullRange = to_narrow(res.GetValue()) != "limited";
+		}
+		if (auto res = key.TryGetDwordValue(patternResolveEnabledRegKey))
+		{
+			mPatternResolveEnabled = res.GetValue() == 1;
+		}
+		if (auto res = key.TryGetStringValue(patternResolveHostRegKey))
+		{
+			if (auto host = to_narrow(res.GetValue()); !host.empty())
+			{
+				mPatternResolveHost = std::move(host);
+			}
+		}
 		#ifndef NO_LOGGING
 		LOG_INFO(mLogData.logger,
 		         "[{}] Loaded properties from registry [hdrProfile:{}, sdrProfile: {}, profileSwitch: {}, rateSwitch: {}, highPriority: {}, audio: {}, assumeLldv: {}, assumePq: {}, assumedPeakNits: {}]",
@@ -323,6 +364,10 @@ capture_filter::capture_filter(LPCTSTR pName, LPUNKNOWN punk, HRESULT* phr, CLSI
 
 	mLoadedSettings.audioCapture = mAudioCaptureEnabled;
 	mLoadedSettings.metrics = mMetricsConfig;
+
+	mPattern->SetConfig(mPatternConfig);
+	mPattern->SetIdleTimeout(std::chrono::seconds{mPatternIdleTimeoutS});
+	mPattern->SetListener([this](const pattern_status& status) { OnPatternStatus(status); });
 
 	if (mMetricsConfig.enabled)
 	{
@@ -524,6 +569,11 @@ STDMETHODIMP capture_filter::Run(REFERENCE_TIME tStart)
 	{
 		mWeb->snapshot.SetRunState(filter_run_state::RUNNING);
 	}
+	{
+		std::lock_guard lock{mSettingsLock};
+		mStreaming = true;
+		UpdateResolveClient();
+	}
 	return CBaseFilter::Run(tStart);
 }
 
@@ -538,6 +588,11 @@ STDMETHODIMP capture_filter::Pause()
 	{
 		mWeb->snapshot.SetRunState(filter_run_state::PAUSED);
 	}
+	{
+		std::lock_guard lock{mSettingsLock};
+		mStreaming = true;
+		UpdateResolveClient();
+	}
 	return CBaseFilter::Pause();
 }
 
@@ -549,6 +604,14 @@ STDMETHODIMP capture_filter::Stop()
 	#ifndef NO_LOGGING
 	LOG_INFO(mLogData.logger, "[{}] Filter has stopped running at {}", mLogData.prefix, rt);
 	#endif
+
+	{
+		// nothing can show a pattern while stopped, so the Resolve client disconnects (ending a session it started);
+		// an HTTP session is kept, playing again resumes it
+		std::lock_guard lock{mSettingsLock};
+		mStreaming = false;
+		UpdateResolveClient();
+	}
 
 	for (auto i = 0; i < m_iPins; i++)
 	{
@@ -877,6 +940,8 @@ void capture_filter::StartWebApi()
 
 void capture_filter::StopWebApi()
 {
+	// called at the start of teardown, so the Resolve client and any request waiting for a pattern finish first
+	ShutdownPatternGenerator();
 	if (mWebNotifier)
 	{
 		// waits for a listener call in progress, then aborts a send in progress
@@ -938,6 +1003,16 @@ control_value capture_filter::GetWebControl(const control_def& def) const
 	if (n == "metrics_enabled") return mMetricsConfig.enabled;
 	if (n == "metrics_port") return static_cast<int64_t>(mMetricsConfig.port);
 	if (n == "metrics_bind_address") return mMetricsConfig.bindAddress;
+	if (n == "pattern_width") return static_cast<int64_t>(mPatternConfig.width);
+	if (n == "pattern_height") return static_cast<int64_t>(mPatternConfig.height);
+	if (n == "pattern_fps_millihz") return static_cast<int64_t>(mPatternConfig.fpsMillihz);
+	if (n == "pattern_signal") return std::string{to_string(mPatternConfig.signal)};
+	if (n == "pattern_range") return std::string{mPatternConfig.fullRange ? "full" : "limited"};
+	if (n == "pattern_max_luminance") return static_cast<int64_t>(mPatternConfig.maxLuminance);
+	if (n == "pattern_idle_timeout_s") return static_cast<int64_t>(mPatternIdleTimeoutS);
+	if (n == "pattern_resolve_enabled") return mPatternResolveEnabled;
+	if (n == "pattern_resolve_host") return mPatternResolveHost;
+	if (n == "pattern_resolve_port") return static_cast<int64_t>(mPatternResolvePort);
 	return false;
 }
 
@@ -946,7 +1021,11 @@ bool capture_filter::SetWebControl(const control_def& def, const control_value& 
 	std::lock_guard lock{mSettingsLock};
 	const auto& n = def.name;
 	HRESULT hr = E_INVALIDARG;
-	if (const auto* b = std::get_if<bool>(&value))
+	if (n.starts_with("pattern_"))
+	{
+		hr = SetPatternControl(def, value);
+	}
+	else if (const auto* b = std::get_if<bool>(&value))
 	{
 		if (n == "refresh_rate_switch") hr = SetRefreshRateSwitchEnabled(*b);
 		else if (n == "hdr_profile_switch") hr = SetHdrProfileSwitchEnabled(*b);
@@ -974,6 +1053,158 @@ bool capture_filter::SetWebControl(const control_def& def, const control_value& 
 	#endif
 	NotifyControls(true);
 	return true;
+}
+
+HRESULT capture_filter::SetPatternControl(const control_def& def, const control_value& value)
+{
+	winreg::RegKey key{HKEY_CURRENT_USER, mRegKeyBase};
+	if (!key)
+	{
+		return E_FAIL;
+	}
+	const auto& n = def.name;
+	bool resolveChanged = false;
+	if (const auto* i = std::get_if<int64_t>(&value))
+	{
+		const auto dw = static_cast<DWORD>(*i);
+		const wchar_t* regKey = nullptr;
+		if (n == "pattern_width") regKey = patternWidthRegKey;
+		else if (n == "pattern_height") regKey = patternHeightRegKey;
+		else if (n == "pattern_fps_millihz") regKey = patternFpsMillihzRegKey;
+		else if (n == "pattern_max_luminance") regKey = patternMaxLuminanceRegKey;
+		else if (n == "pattern_idle_timeout_s") regKey = patternIdleTimeoutRegKey;
+		else if (n == "pattern_resolve_port") regKey = patternResolvePortRegKey;
+		if (regKey == nullptr)
+		{
+			return E_INVALIDARG;
+		}
+		if (!key.TrySetDwordValue(regKey, dw))
+		{
+			return E_FAIL;
+		}
+		if (n == "pattern_width") mPatternConfig.width = static_cast<int>(dw);
+		else if (n == "pattern_height") mPatternConfig.height = static_cast<int>(dw);
+		else if (n == "pattern_fps_millihz") mPatternConfig.fpsMillihz = static_cast<int>(dw);
+		else if (n == "pattern_max_luminance") mPatternConfig.maxLuminance = static_cast<int>(dw);
+		else if (n == "pattern_idle_timeout_s")
+		{
+			mPatternIdleTimeoutS = dw;
+			mPattern->SetIdleTimeout(std::chrono::seconds{dw});
+		}
+		else
+		{
+			resolveChanged = mPatternResolvePort != dw;
+			mPatternResolvePort = static_cast<uint16_t>(dw);
+		}
+	}
+	else if (const auto* b = std::get_if<bool>(&value))
+	{
+		if (n != "pattern_resolve_enabled")
+		{
+			return E_INVALIDARG;
+		}
+		if (!key.TrySetDwordValue(patternResolveEnabledRegKey, *b ? 1 : 0))
+		{
+			return E_FAIL;
+		}
+		resolveChanged = mPatternResolveEnabled != *b;
+		mPatternResolveEnabled = *b;
+	}
+	else if (const auto* str = std::get_if<std::string>(&value))
+	{
+		const std::wstring wide{str->begin(), str->end()};
+		if (n == "pattern_signal")
+		{
+			const auto sig = parse_pattern_signal(*str);
+			if (!sig || !key.TrySetStringValue(patternSignalRegKey, wide))
+			{
+				return sig ? E_FAIL : E_INVALIDARG;
+			}
+			mPatternConfig.signal = *sig;
+		}
+		else if (n == "pattern_range")
+		{
+			if (!key.TrySetStringValue(patternRangeRegKey, wide))
+			{
+				return E_FAIL;
+			}
+			mPatternConfig.fullRange = *str != "limited";
+		}
+		else if (n == "pattern_resolve_host")
+		{
+			if (!key.TrySetStringValue(patternResolveHostRegKey, wide))
+			{
+				return E_FAIL;
+			}
+			resolveChanged = mPatternResolveHost != *str;
+			mPatternResolveHost = *str;
+		}
+		else
+		{
+			return E_INVALIDARG;
+		}
+	}
+	// a running session picks up a new format on its next frame
+	mPattern->SetConfig(mPatternConfig);
+	if (resolveChanged)
+	{
+		UpdateResolveClient();
+	}
+	return S_OK;
+}
+
+void capture_filter::UpdateResolveClient()
+{
+	if (mPatternResolveEnabled && mStreaming)
+	{
+		if (!mResolveClient)
+		{
+			mResolveClient = std::make_unique<resolve_client>(*mPattern, [this](const std::string& msg)
+			{
+				#ifndef NO_LOGGING
+				LOG_INFO(mLogData.logger, "[{}] {}", mLogData.prefix, msg);
+				#endif
+			});
+		}
+		mResolveClient->Start(mPatternResolveHost, mPatternResolvePort);
+	}
+	else if (mResolveClient)
+	{
+		mResolveClient->Stop();
+	}
+}
+
+void capture_filter::OnPatternStatus(const pattern_status& status)
+{
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
+	#ifndef NO_LOGGING
+	if (status.active != mPatternStatus.active || status.source != mPatternStatus.source)
+	{
+		LOG_INFO(mLogData.logger, "[{}] Pattern mode {} ({})", mLogData.prefix, status.active ? "on" : "off",
+		         to_string(status.active ? status.source : mPatternStatus.source));
+	}
+	if (!status.error.empty() && status.error != mPatternStatus.error)
+	{
+		LOG_ERROR(mLogData.logger, "[{}] Pattern mode ended: {}", mLogData.prefix, status.error);
+	}
+	#endif
+	mPatternStatus = status;
+	for (auto* cb : InfoCallbacks())
+	{
+		cb->ReloadPattern(&mPatternStatus);
+	}
+}
+
+void capture_filter::ShutdownPatternGenerator()
+{
+	std::unique_ptr<resolve_client> client;
+	{
+		std::lock_guard lock{mSettingsLock};
+		client = std::move(mResolveClient);
+	}
+	// joins its thread, which may be calling back into the filter so must not hold the settings lock
+	client.reset();
+	mPattern->Shutdown();
 }
 
 bool capture_filter::WebControlPending(const control_def& def) const

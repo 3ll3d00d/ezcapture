@@ -157,6 +157,7 @@ int web_server::OnRequest(mg_connection* conn, void* cbdata)
 		http_request request;
 		request.method = ri->request_method != nullptr ? ri->request_method : "";
 		request.path = ri->local_uri != nullptr ? ri->local_uri : "/";
+		request.query = ri->query_string != nullptr ? ri->query_string : "";
 		request.host = header(conn, "Host");
 		request.authorization = header(conn, "Authorization");
 		request.ifNoneMatch = header(conn, "If-None-Match");

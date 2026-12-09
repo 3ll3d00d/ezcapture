@@ -1680,6 +1680,27 @@ void magewell_video_capture_pin::OnFrameWriterStrategyUpdated()
 	}
 }
 
+void magewell_video_capture_pin::OnPatternModeEntering()
+{
+	// a pipelined capture into an intermediate buffer may still be in flight
+	DrainPendingCapture();
+}
+
+void magewell_video_capture_pin::OnPatternFrame()
+{
+	// the input is not captured but its status is still shown, once a second is plenty
+	int64_t now;
+	GetReferenceTime(&now);
+	if (now < mPatternSignalPolledAt + dshowTicksPerSecond && now >= mPatternSignalPolledAt)
+	{
+		return;
+	}
+	mPatternSignalPolledAt = now;
+	auto hChannel = mFilter->GetChannelHandle();
+	LoadSignal(&hChannel);
+	mFilter->OnVideoSignalLoaded(&mVideoSignal);
+}
+
 void magewell_video_capture_pin::OnChangeMediaType()
 {
 	video_capture_pin::OnChangeMediaType();
@@ -1753,6 +1774,17 @@ HRESULT magewell_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			#endif
 
 			BACKOFF;
+			continue;
+		}
+		// the card keeps capturing (its ring buffer, or the USB callback) but nothing reads the frames
+		HRESULT patternHr;
+		if (TryPatternDelivery(ppSample, pStartTime, pEndTime, dwFlags, patternHr))
+		{
+			if (SUCCEEDED(patternHr))
+			{
+				return patternHr;
+			}
+			SHORT_BACKOFF;
 			continue;
 		}
 		auto channel = mFilter->GetChannelHandle();
@@ -1987,6 +2019,10 @@ HRESULT magewell_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 HRESULT magewell_video_capture_pin::FillBuffer(IMediaSample* pms)
 {
+	if (HRESULT patternHr; TryFillPatternBuffer(pms, patternHr))
+	{
+		return patternHr;
+	}
 	video_frame_grabber vfg(this, mFilter->GetChannelHandle(), mFilter->GetDeviceType(), pms);
 	auto retVal = vfg.grab();
 	if (S_FALSE == HandleStreamStateChange(pms))

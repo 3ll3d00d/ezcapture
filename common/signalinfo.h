@@ -25,6 +25,7 @@
 #include <Commctrl.h>
 #include <initguid.h>
 #include "domain.h"
+#include "pattern_state.h"
 
 // {6A505550-28B2-4668-BC2C-461E75A63BC4}
 DEFINE_GUID(IID_ISignalInfo,
@@ -61,6 +62,8 @@ interface __declspec(uuid("4D6B8852-06A6-4997-BC07-3507BB77F748")) ISignalInfoCB
 	                             const std::string& token) = 0;
 	// the filter has stopped, called on the thread that stopped it
 	STDMETHOD(OnFilterStopped)() = 0;
+	// the pattern generator's state changed
+	STDMETHOD(ReloadPattern)(pattern_status* payload) = 0;
 };
 
 interface __declspec(uuid("6A505550-28B2-4668-BC2C-461E75A63BC4")) ISignalInfo : IUnknown
@@ -147,6 +150,7 @@ public:
 	                          const std::string& notifyUrl, const std::string& status, const std::string& url,
 	                          const std::string& token) override;
 	HRESULT OnFilterStopped() override;
+	HRESULT ReloadPattern(pattern_status* payload) override;
 
 private:
 	// posted to the dialog with a heap allocated std::function<void()> to run on the UI thread

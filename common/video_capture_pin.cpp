@@ -87,7 +87,13 @@ void video_capture_pin::VideoFormatToMediaType(CMediaType* pmt, video_format* vi
 
 bool video_capture_pin::ShouldChangeMediaType(video_format* newVideoFormat, bool pixelFallBackIsActive)
 {
-	auto reconnect = false;
+	auto reconnect = mForceReconnect;
+	#ifndef NO_LOGGING
+	if (mForceReconnect)
+	{
+		LOG_INFO(mLogData.logger, "[{}] Reconnecting after pattern mode", mLogData.prefix);
+	}
+	#endif
 	if (newVideoFormat->cx != mVideoFormat.cx || newVideoFormat->cy != mVideoFormat.cy)
 	{
 		reconnect = true;
@@ -227,6 +233,7 @@ HRESULT video_capture_pin::DoChangeMediaType(const CMediaType* pNewMt, const vid
 	if (retVal == S_OK)
 	{
 		mVideoFormat = *newVideoFormat;
+		mForceReconnect = false;
 		OnChangeMediaType();
 	}
 

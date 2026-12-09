@@ -16,6 +16,8 @@ Supports
 * Dolby Vision via the HDMI RGB tunnel (see [Dolby Vision](#dolby-vision))
 * automatic reaction to audio codec changes or video format changes
 * automatic refresh rate switching
+* calibration test patterns from DisplayCAL, HCFR, Calman, ColourSpace or LightSpace (Resolve protocol) or the web
+  API, shown through the same MC/JRVR path as the captured signal (see [docs/pattern-generator.md](docs/pattern-generator.md))
 
 There are no end user configuration options available as the filter is designed to capture the input as is and pass it downstream.
 

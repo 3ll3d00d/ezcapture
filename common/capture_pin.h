@@ -252,6 +252,10 @@ protected:
 	virtual void OnBuffersReleasing()
 	{
 	}
+	// called once the sample just filled has been accepted downstream
+	virtual void OnSampleDelivered()
+	{
+	}
 	virtual bool ProposeBuffers(ALLOCATOR_PROPERTIES* pProperties) = 0;
 	HRESULT RenegotiateMediaType(const CMediaType* pmt, long newSize, boolean renegotiateOnQueryAccept);
 	HRESULT HandleStreamStateChange(IMediaSample* pms);

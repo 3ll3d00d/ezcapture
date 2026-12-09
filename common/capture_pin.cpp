@@ -136,6 +136,10 @@ HRESULT capture_pin::DoBufferProcessingLoop(void)
 			{
 				hr = Deliver(pSample);
 				pSample->Release();
+				if (hr == S_OK)
+				{
+					OnSampleDelivered();
+				}
 
 				if (hr != S_OK)
 				{

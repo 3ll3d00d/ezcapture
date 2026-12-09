@@ -26,6 +26,8 @@
 #include "signalinfo.h"
 #include "metrics.h"
 #include "modeswitcher.h"
+#include "pattern_state.h"
+#include "resolve_client.h"
 #include "status_snapshot.h"
 #include "web_notifier.h"
 #include "web_server.h"
@@ -54,6 +56,16 @@ inline constexpr auto webPortRegKey = L"webPort";
 inline constexpr auto webBindAddressRegKey = L"webBindAddress";
 inline constexpr auto webTokenRegKey = L"webToken";
 inline constexpr auto webNotifyUrlRegKey = L"webNotifyUrl";
+inline constexpr auto patternWidthRegKey = L"patternWidth";
+inline constexpr auto patternHeightRegKey = L"patternHeight";
+inline constexpr auto patternFpsMillihzRegKey = L"patternFpsMillihz";
+inline constexpr auto patternSignalRegKey = L"patternSignal";
+inline constexpr auto patternRangeRegKey = L"patternRange";
+inline constexpr auto patternMaxLuminanceRegKey = L"patternMaxLuminance";
+inline constexpr auto patternIdleTimeoutRegKey = L"patternIdleTimeoutS";
+inline constexpr auto patternResolveEnabledRegKey = L"patternResolveEnabled";
+inline constexpr auto patternResolveHostRegKey = L"patternResolveHost";
+inline constexpr auto patternResolvePortRegKey = L"patternResolvePort";
 
 struct web_config
 {
@@ -290,6 +302,9 @@ public:
 		return hdr ? mHdrProfile : mSdrProfile;
 	}
 
+	// the calibration pattern generator, read by the video pin once per frame
+	pattern_state& Pattern() { return *mPattern; }
+
 	//////////////////////////////////////////////////////////////////////////
 	//  ISpecifyPropertyPages2
 	//////////////////////////////////////////////////////////////////////////
@@ -484,6 +499,7 @@ protected:
 		                          mMetricsStatus);
 		cb->ReloadWebControls(mWebConfig.enabled, mWebConfig.bindAddress, mWebConfig.port, mWebConfig.notifyUrl,
 		                      WebStatus(), mWebUrl, mWebConfig.token);
+		cb->ReloadPattern(&mPatternStatus);
 	}
 
 	// sets (or clears, with nullptr) the status callback and sends it everything; not part of ISignalInfo so the
@@ -539,6 +555,8 @@ protected:
 	control_value GetWebControl(const control_def& def) const;
 	bool SetWebControl(const control_def& def, const control_value& value);
 	bool WebControlPending(const control_def& def) const;
+	// a pattern_* control, call with mSettingsLock held
+	HRESULT SetPatternControl(const control_def& def, const control_value& value);
 
 	// the web API's view of the filter, it reads the status snapshot and calls back into the filter for controls
 	class web_adapter : public web_target
@@ -557,6 +575,7 @@ protected:
 		}
 
 		bool ControlPending(const control_def& def) const override { return filter->WebControlPending(def); }
+		std::shared_ptr<pattern_state> Pattern() override { return filter->mPattern; }
 
 		status_snapshot snapshot;
 
@@ -568,6 +587,27 @@ protected:
 	std::shared_ptr<web_server> mWebServer;
 	std::shared_ptr<web_registration> mWebRegistration;
 	std::unique_ptr<web_notifier> mWebNotifier;
+
+	// the pattern generator, shared with the web API so a request waiting for a delivery keeps it alive
+	std::shared_ptr<pattern_state> mPattern{std::make_shared<pattern_state>()};
+	// the settings below are guarded by mSettingsLock
+	pattern_config mPatternConfig{};
+	DWORD mPatternIdleTimeoutS{0};
+	bool mPatternResolveEnabled{false};
+	std::string mPatternResolveHost{"127.0.0.1"};
+	uint16_t mPatternResolvePort{20002};
+	// true between Pause/Run and Stop, the Resolve client only connects while the graph is playing
+	bool mStreaming{false};
+	// declared after mPattern so it is destroyed first
+	std::unique_ptr<resolve_client> mResolveClient;
+	// the last status sent to the callbacks, guarded by mInfoCallbackLock
+	pattern_status mPatternStatus{};
+
+	// starts or stops the Resolve client to match the settings and the graph state, call with mSettingsLock held
+	void UpdateResolveClient();
+	void OnPatternStatus(const pattern_status& status);
+	// ends any session, stops the Resolve client and wakes anything waiting for a delivery
+	void ShutdownPatternGenerator();
 
 	// the web API status plus the webhook's
 	std::string WebStatus() const

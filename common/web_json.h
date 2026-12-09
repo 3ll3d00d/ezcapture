@@ -104,6 +104,17 @@ namespace web_json
 	// parses a flat JSON object whose values are all scalars and returns the value of key, nullopt if the body is not
 	// such an object or does not have the key
 	std::optional<scalar> parse_member(std::string_view json, std::string_view key);
+
+	// one member of an object parsed by parse_object, a scalar is one value with array false
+	struct member
+	{
+		std::string key;
+		std::vector<scalar> values;
+		bool array{false};
+	};
+
+	// parses a JSON object whose values are scalars or arrays of scalars, nullopt if the body is not such an object
+	std::optional<std::vector<member>> parse_object(std::string_view json);
 }
 
 #endif

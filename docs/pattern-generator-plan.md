@@ -1,7 +1,9 @@
 # Plan: calibration patterns through the MC/JRVR pipeline
 
-Status: proposed, nothing implemented. This document is meant to be enough to build phases 1–3 without the
-DisplayCAL source. Everything needed from DisplayCAL is in [Appendix A](#appendix-a-the-resolve-protocol-as-displaycal-speaks-it).
+Status: phases 1–3 implemented (see [pattern-generator.md](pattern-generator.md) for the user guide); not yet tested
+on the capture host, see [Risks](#risks-to-check-on-the-capture-host). Phase 4 is not started. Everything needed from
+DisplayCAL is in [Appendix A](#appendix-a-the-resolve-protocol-as-displaycal-speaks-it), and Appendix B is in
+`tools/fake_resolve.py`.
 
 ## Goal
 

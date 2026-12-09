@@ -178,6 +178,7 @@
     <ClCompile Include="dv_tunnel_test.cpp" />
     <ClCompile Include="test.cpp" />
     <ClCompile Include="web_api_test.cpp" />
+    <ClCompile Include="pattern_test.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\common\common.vcxproj">

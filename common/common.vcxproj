@@ -409,6 +409,8 @@
     <ClCompile Include="web_api.cpp" />
     <ClCompile Include="web_server.cpp" />
     <ClCompile Include="web_notifier.cpp" />
+    <ClCompile Include="pattern_state.cpp" />
+    <ClCompile Include="resolve_client.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="bgr10_rgb48.h" />
@@ -443,6 +445,9 @@
     <ClInclude Include="web_server.h" />
     <ClInclude Include="web_page.h" />
     <ClInclude Include="web_notifier.h" />
+    <ClInclude Include="pattern_state.h" />
+    <ClInclude Include="pattern_renderer.h" />
+    <ClInclude Include="resolve_client.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\directshow_baseclasses\directshow_baseclasses.vcxproj">

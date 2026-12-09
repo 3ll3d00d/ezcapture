@@ -32,6 +32,7 @@ namespace web_json
 }
 
 class status_snapshot;
+class pattern_state;
 
 inline constexpr size_t webMaxBodyBytes{4096};
 
@@ -40,6 +41,8 @@ struct http_request
 	std::string method;
 	// the path without the query string
 	std::string path;
+	// the query string without the '?', e.g. "wait=1000"
+	std::string query;
 	std::string host;
 	std::string authorization;
 	std::string ifNoneMatch;
@@ -78,8 +81,11 @@ struct control_def
 	std::string_view name;
 	control_type type;
 	control_applies applies;
+	// for an integer the range, for a string the length
 	int64_t min{0};
 	int64_t max{0};
+	// for a string, the values it may take; empty means any address-like text
+	std::span<const std::string_view> options{};
 };
 
 // every control, in the order the API lists them
@@ -111,6 +117,9 @@ public:
 	virtual bool SetControl(const control_def& def, const control_value& value) = 0;
 	// true if the control has been changed since the filter was loaded and the change is not yet in effect
 	virtual bool ControlPending(const control_def& def) const = 0;
+	// the pattern generator, null if the filter has none. Shared so a request waiting for a pattern to be delivered
+	// does not need to hold the registration's lock.
+	virtual std::shared_ptr<pattern_state> Pattern() { return nullptr; }
 };
 
 // one filter served by a web_api
@@ -173,6 +182,7 @@ private:
 	static http_response State(const http_request& request, web_registration& reg);
 	static http_response Controls(web_registration& reg);
 	static http_response Control(const http_request& request, web_registration& reg, const control_def& def);
+	static http_response Pattern(const http_request& request, web_registration& reg, std::string_view resource);
 
 	bool mLoopbackOnly;
 	uint16_t mPort;
@@ -183,5 +193,18 @@ private:
 };
 
 http_response json_error(int status, std::string_view code, std::string_view message);
+
+/**
+ * Reads a pattern request body, e.g. {"rgb": [940, 940, 940], "background": [64, 64, 64], "bits": 10, "x": 0.4,
+ * "y": 0.4, "w": 0.2, "h": 0.2}. rgb is required. Values are integer code values at bits (8, 10 or 12) or, when bits
+ * is left out, numbers from 0 to 1 which are stored as 16-bit values. The background defaults to black and the window
+ * to the whole frame.
+ * @param error set to why the body was rejected.
+ */
+struct pattern;
+std::optional<pattern> to_pattern(std::string_view body, std::string& error);
+
+// the value of one parameter in a query string, nullopt if it is not there
+std::optional<std::string> query_value(std::string_view query, std::string_view name);
 
 #endif

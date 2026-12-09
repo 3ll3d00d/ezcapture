@@ -64,13 +64,16 @@ Send the token as a header: `Authorization: Bearer <token>`.
 | GET | `/api/v1/filters/<id>/history/latency` | the last 5 minutes of metrics windows, see [History](#history) |
 | GET | `/api/v1/filters/<id>/history/signal` | the last 50 changes to the summary or filter state |
 | GET | `/api/v1/filters/<id>/history/display` | the last 20 refresh rate switches |
+| GET, PUT, POST, DELETE | `/api/v1/filters/<id>/pattern` | calibration patterns, see [pattern-generator.md](pattern-generator.md) |
+| POST | `/api/v1/filters/<id>/pattern/start`, `.../pattern/stop` | starts or ends pattern mode |
 
 `<id>` can be `default`, which is the first filter loaded, so most setups never need the real id.
 
 Responses send `Cache-Control: no-store`. The state document has an `ETag`, so send `If-None-Match` to get a `304`
 with no body when nothing has changed. Errors are `{"error": "<code>", "message": "..."}` with status `400` (bad body or
 value), `401` (missing or wrong token), `404` (unknown filter, control or path), `405` (wrong method), `413` (body
-over 4 KB) or `500` (the setting could not be saved).
+over 4 KB) or `500` (the setting could not be saved). The pattern endpoints can also answer `409` (pattern mode is in
+use by another source, or ended before a pattern was delivered) and `504` (a pattern was not delivered in time).
 
 ## Controls
 
@@ -85,12 +88,26 @@ over 4 KB) or `500` (the setting could not be saved).
 | `metrics_enabled` | boolean | | when the filter is next loaded |
 | `metrics_port` | integer | 1 to 65535 | when the filter is next loaded |
 | `metrics_bind_address` | string | an IPv4 or IPv6 address, up to 63 characters | when the filter is next loaded |
+| `pattern_width` | integer | 640 to 7680 | now |
+| `pattern_height` | integer | 480 to 4320 | now |
+| `pattern_fps_millihz` | integer | 23976 to 120000 | now |
+| `pattern_signal` | string | `sdr709`, `sdr2020`, `hdr10` or `hlg` | now |
+| `pattern_range` | string | `full` or `limited` | now |
+| `pattern_max_luminance` | integer | 100 to 10000 nits | now |
+| `pattern_idle_timeout_s` | integer | 0 (never) to 86400 | now |
+| `pattern_resolve_enabled` | boolean | | now |
+| `pattern_resolve_host` | string | an address or host name, up to 253 characters | now |
+| `pattern_resolve_port` | integer | 1 to 65535 | now |
+
+The `pattern_*` controls are described in [pattern-generator.md](pattern-generator.md).
 
 Each control reads and returns:
 
 ```json
 {"name": "hdr_profile", "type": "integer", "value": 3, "min": 0, "max": 1000, "applies": "now", "pending_reload": false}
 ```
+
+A string control that only takes certain values also returns them as `"options": [...]`.
 
 `applies` is `now`, `next_start` or `next_load`. `pending_reload` is `true` when a `next_load` control has been
 changed since the filter was loaded. `GET .../controls` also returns `pending_reload` for all of them together,
@@ -724,6 +741,19 @@ last metrics window. The stages depend on the card and the pixel format, so look
 [Controls](#controls)).
 
 `metrics` holds the Prometheus settings: `enabled`, `bind_address`, `port`, `status_text`.
+
+### `pattern`
+
+The calibration pattern generator, see [pattern-generator.md](pattern-generator.md).
+
+| Key | Notes |
+|---|---|
+| `active` | `true` while patterns replace the captured picture |
+| `source` | `http` or `resolve`, what started pattern mode; `null` when off |
+| `seq` | the number of the latest pattern, `null` when off |
+| `delivered_seq` | the number of the latest pattern accepted by the renderer, `null` when off or none yet |
+| `resolve` | the Resolve client: `disabled`, `connecting` or `connected` |
+| `error` | why pattern mode last ended early (e.g. the renderer refused the format), `null` if it did not |
 
 ### `counters`
 

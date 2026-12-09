@@ -19,6 +19,7 @@
 #include <ws2tcpip.h>
 #include <streams.h>
 
+#include "pattern_state.h"
 #include "status_snapshot.h"
 #include "web_api.h"
 #include "web_json.h"
@@ -380,11 +381,19 @@ namespace
 			{"refresh_rate_switch", true}, {"hdr_profile_switch", false}, {"hdr_profile", int64_t{3}},
 			{"sdr_profile", int64_t{1}}, {"high_thread_priority", true}, {"audio_capture", true},
 			{"metrics_enabled", false}, {"metrics_port", int64_t{9464}},
-			{"metrics_bind_address", std::string{"127.0.0.1"}}
+			{"metrics_bind_address", std::string{"127.0.0.1"}},
+			{"pattern_width", int64_t{3840}}, {"pattern_height", int64_t{2160}},
+			{"pattern_fps_millihz", int64_t{60000}}, {"pattern_signal", std::string{"sdr709"}},
+			{"pattern_range", std::string{"full"}}, {"pattern_max_luminance", int64_t{1000}},
+			{"pattern_idle_timeout_s", int64_t{0}}, {"pattern_resolve_enabled", false},
+			{"pattern_resolve_host", std::string{"127.0.0.1"}}, {"pattern_resolve_port", int64_t{20002}}
 		};
 		bool failSet{false};
+		// null unless a test gives it one
+		std::shared_ptr<pattern_state> pattern;
 
 		const status_snapshot& Status() const override { return snap; }
+		std::shared_ptr<pattern_state> Pattern() override { return pattern; }
 		control_value GetControl(const control_def& def) const override { return values.find(def.name)->second; }
 
 		bool SetControl(const control_def& def, const control_value& value) override
@@ -850,6 +859,12 @@ TEST(WebServer, DISABLED_ServeForPageDevelopment)
 	target.snap.ReloadControls(true, false, 3, 1, true, true);
 	target.snap.ReloadMetricsControls(false, "127.0.0.1", 9464, "Disabled");
 	target.snap.SetRunState(filter_run_state::RUNNING);
+	target.pattern = std::make_shared<pattern_state>();
+	target.pattern->SetListener([&target](const pattern_status& st)
+	{
+		auto copy = st;
+		target.snap.ReloadPattern(&copy);
+	});
 	auto reg = server->Api().Register(&target, "magewell-dev", "Magewell Pro Capture", token);
 
 	int seconds = 60;
@@ -866,6 +881,11 @@ TEST(WebServer, DISABLED_ServeForPageDevelopment)
 		target.snap.ReloadVfps(&fps);
 		video_headroom h{41.7, 5.0 + (i % 7), 9.0 + (i % 5)};
 		target.snap.ReloadVHeadroom(&h);
+		// a pretend pin delivering whatever pattern is shown
+		if (const auto frame = target.pattern->Current(); frame.active)
+		{
+			target.pattern->OnDelivered(frame.seq);
+		}
 		Sleep(500);
 	}
 	server->Api().Unregister(reg);

@@ -528,4 +528,68 @@ namespace web_json
 		}
 		return found;
 	}
+
+	std::optional<std::vector<member>> parse_object(std::string_view json)
+	{
+		parser p{json};
+		if (!p.consume('{'))
+		{
+			return std::nullopt;
+		}
+		std::vector<member> members;
+		if (!p.consume('}'))
+		{
+			do
+			{
+				member m;
+				auto k = p.string();
+				if (!k || !p.consume(':'))
+				{
+					return std::nullopt;
+				}
+				m.key = std::move(*k);
+				if (p.consume('['))
+				{
+					m.array = true;
+					if (!p.consume(']'))
+					{
+						do
+						{
+							auto v = p.value();
+							if (!v)
+							{
+								return std::nullopt;
+							}
+							m.values.push_back(std::move(*v));
+						}
+						while (p.consume(','));
+						if (!p.consume(']'))
+						{
+							return std::nullopt;
+						}
+					}
+				}
+				else
+				{
+					auto v = p.value();
+					if (!v)
+					{
+						return std::nullopt;
+					}
+					m.values.push_back(std::move(*v));
+				}
+				members.push_back(std::move(m));
+			}
+			while (p.consume(','));
+			if (!p.consume('}'))
+			{
+				return std::nullopt;
+			}
+		}
+		if (!p.at_end())
+		{
+			return std::nullopt;
+		}
+		return members;
+	}
 }

@@ -80,6 +80,8 @@ protected:
 	static void CaptureFrame(BYTE* pbFrame, int cbFrame, UINT64 u64TimeStamp, void* pParam);
 
 	void OnChangeMediaType() override;
+	void OnPatternModeEntering() override;
+	void OnPatternFrame() override;
 	HRESULT LoadSignal(HCHANNEL* pChannel);
 	void OnFrameWriterStrategyUpdated() override;
 
@@ -204,6 +206,7 @@ protected:
 	uint64_t mStatusBits = 0;
 	HANDLE mNotifyEvent;
 	int64_t mLastTempSnapAt{0};
+	int64_t mPatternSignalPolledAt{0};
 	captured_frame mCapturedFrame{};
 
 	// pro only

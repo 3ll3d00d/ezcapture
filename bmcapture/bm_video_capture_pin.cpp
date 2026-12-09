@@ -83,6 +83,17 @@ HRESULT blackmagic_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample,
 			BACKOFF;
 			continue;
 		}
+		// the card keeps delivering into the filter's single frame slot but nothing reads it
+		HRESULT patternHr;
+		if (TryPatternDelivery(ppSample, pStartTime, pEndTime, dwFlags, patternHr))
+		{
+			if (SUCCEEDED(patternHr))
+			{
+				return patternHr;
+			}
+			SHORT_BACKOFF;
+			continue;
+		}
 		// grab next frame 
 		DWORD dwRet = WaitForSingleObject(handle, 1000);
 
@@ -158,6 +169,10 @@ HRESULT blackmagic_video_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample,
 
 HRESULT blackmagic_video_capture_pin::FillBuffer(IMediaSample* pms)
 {
+	if (HRESULT patternHr; TryFillPatternBuffer(pms, patternHr))
+	{
+		return patternHr;
+	}
 	auto retVal = S_OK;
 	auto endTime = mCurrentFrame->GetFrameTime();
 	auto startTime = endTime - mCurrentFrame->GetFrameDuration();
