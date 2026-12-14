@@ -231,6 +231,9 @@ HRESULT magewell_audio_capture_pin::OnThreadCreate()
 
 	if (usesProAudio(mFilter->GetDeviceType()))
 	{
+		mMayHaveQueuedFrames = false;
+		mLastFrameTimestamp = 0;
+
 		if (MWStartAudioCapture(hChannel) != MW_SUCCEEDED)
 		{
 			#ifndef NO_LOGGING
@@ -566,7 +569,11 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			GetReferenceTime(&now);
 			mFrameTs.snap(now, WAITING);
 		}
-		DWORD dwRet = WaitForSingleObject(mNotifyEvent, 1000);
+		// Notifications that arrive close together are merged into one, so reading one frame per notification falls
+		// behind for good and eventually overflows the driver's queue. After each frame, try for another before waiting.
+		const auto checkQueue = proDevice && mMayHaveQueuedFrames;
+		DWORD dwRet = WaitForSingleObject(mNotifyEvent, checkQueue ? 0 : 1000);
+		const auto notified = dwRet == WAIT_OBJECT_0;
 
 		// unknown, try again
 		if (dwRet == WAIT_FAILED)
@@ -577,7 +584,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			continue;
 		}
 
-		if (dwRet == WAIT_OBJECT_0)
+		if (notified || checkQueue)
 		{
 			if (mDetectedCodec != PCM)
 			{
@@ -593,7 +600,11 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 						fs));
 
 				mStatusBits = 0;
-				auto hr = MWGetNotifyStatus(hChannel, mNotify, &mStatusBits);
+				auto hr = MW_SUCCEEDED;
+				if (notified)
+				{
+					hr = MWGetNotifyStatus(hChannel, mNotify, &mStatusBits);
+				}
 				if (mStatusBits & MWCAP_NOTIFY_AUDIO_SIGNAL_CHANGE)
 				{
 					#ifndef NO_LOGGING
@@ -629,15 +640,20 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					continue;
 				}
 
-				if (mStatusBits & MWCAP_NOTIFY_AUDIO_FRAME_BUFFERED)
+				const auto frameNotified = (mStatusBits & MWCAP_NOTIFY_AUDIO_FRAME_BUFFERED) != 0;
+				if (frameNotified || checkQueue)
 				{
 					GetReferenceTime(&now);
 					mFrameTs.snap(now, WAIT_COMPLETE);
 
 					hr = MWCaptureAudioFrame(hChannel, &mAudioSignal.frameInfo);
-					if (MW_SUCCEEDED == hr)
+					// without a notification, only accept a frame that is newer than the last one
+					const auto isNewFrame = frameNotified || mAudioSignal.frameInfo.llTimestamp > mLastFrameTimestamp;
+					if (MW_SUCCEEDED == hr && isNewFrame)
 					{
 						frameCopied = true;
+						mMayHaveQueuedFrames = true;
+						mLastFrameTimestamp = mAudioSignal.frameInfo.llTimestamp;
 						mPreviousFrameTime = mCurrentFrameTime;
 						mFrameTs.snap(mAudioSignal.frameInfo.llTimestamp, BUFFERING);
 						mCurrentFrameTime = mFrameTs.get(BUFFERING);
@@ -654,6 +670,12 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 						GetReferenceTime(&now);
 						mFrameTs.snap(now, READ);
+					}
+					else if (checkQueue)
+					{
+						// the queue is empty, which is the normal case, so go back to waiting for a notification
+						mMayHaveQueuedFrames = false;
+						continue;
 					}
 					else
 					{
