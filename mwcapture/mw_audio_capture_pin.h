@@ -93,6 +93,9 @@ protected:
 
 	// pro only
 	HANDLE mCaptureEvent;
+	// true after a frame is captured, as the driver may have queued more frames than it sent notifications for
+	bool mMayHaveQueuedFrames{false};
+	LONGLONG mLastFrameTimestamp{0};
 
 	double minus_10db{pow(10.0, -10.0 / 20.0)};
 	audio_signal mAudioSignal{};
