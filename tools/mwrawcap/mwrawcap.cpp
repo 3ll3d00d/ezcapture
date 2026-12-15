@@ -20,6 +20,7 @@
  * PREFIX.csv: one row per frame: index, device timestamp (100 ns), PC time (us), cFrameCount, iFrame, dwSyncCode.
  * PREFIX.txt: the same summary as printed to the console.
  */
+#define NOMINMAX
 #include <Windows.h>
 
 #include <algorithm>
