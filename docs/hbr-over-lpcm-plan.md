@@ -13,13 +13,16 @@ Scope is **getting intact MAT bursts through the existing IEC 61937 parser**. De
 
 | Part | Where | Who |
 |---|---|---|
-| M: make the matrix send a stable, correctly labelled signal | `ezcoo-fw-tools` repo | owner, needs the hardware |
+| M: make the matrix label HBR as 24 bit LPCM without manual commands | `ezcoo-fw-tools` repo | owner, needs the hardware |
 | E: make ezcapture handle that signal | this repo, branch off `feature/eco-capture` | Windows agent |
 
-**The filter never controls the matrix.** No HTTP, MQTT or serial calls, and no retry loop. The matrix has to be right by
-itself. ezcapture decodes what arrives, or says clearly that it cannot.
+**The filter never controls the matrix.** No HTTP, MQTT or serial calls, and no retry loop. ezcapture decodes what arrives, or says
+clearly that it cannot.
 
-**Order: E1 can start now. M1 decides whether E2 is needed, so do not start E2 before its result is known.**
+**Known limit:** the matrix starts the sample window at a different place each time audio starts, and only some places can be decoded: 7 of
+the 15 starts measured so far. After an unusable start the user has to restart playback.
+
+**Order: E1, then E2. Both can start now.** Plain samples from the matrix were tried and not achieved (see part M), so E2 is needed.
 
 ## Evidence
 
@@ -32,7 +35,7 @@ the SDK. ezcapture reads the card with the same call and unpacks samples in the 
   fault, reported to Magewell. Nothing in this plan fixes it.
 * **The samples are not the IEC 61937 words.** They are a 24 bit window onto the 32 bit IEC 60958 subframe, in line code.
 * **The window start differs each time the audio starts** and then holds through playback, a seek and a pause. Starts seen:
-  5, 6, 8, 9, 12 (usable), 14, 18, 21, 22, 31 (data bits missing, not recoverable). Left and right can also be swapped by one subframe.
+  5, 6, 8, 9, 12 (usable), 1, 14, 18, 21, 22, 31 (data bits missing, not recoverable). Left and right can also be swapped by one subframe.
 * A paused Apple TV keeps sending valid bursts, a loop of 8.
 * The payload is Dolby MAT, IEC 61937 type `0x16`, one burst every 61440 bytes (3840 samples, 20 ms). No TrueHD major sync was
   found in 30 s.
@@ -41,46 +44,30 @@ the SDK. ezcapture reads the card with the same call and unpacks samples in the 
 
 ## Part M: the matrix
 
-### M1: get plain samples out (do this first)
+### M1: plain samples from the matrix: tried, not achieved
 
-Suspect: receiver register `2264` bit 6, believed to choose between line code and plain samples. The V1.04 routine at `0x080086FC`
-sets it to 0 for HBR and 1 for other audio. Writing it over serial had no visible effect, but it read 0 again by the first read, 86 ms
-later, so that test is not conclusive.
+All with HBR arriving and the 16 bit labels applied. Every recording still held line code.
 
-1. Build a test image from `EZ-MX42HAS-ARC-V1.04-norewrite.bin`: at `0x0800879E` change `00 d0` (`beq`) to `00 bf` (`nop`), so the bit
-   is always 1. Only flash page `0x08008000` (2 KB) changes.
-2. Check that the unit's flash matches the expected image, prepare the unpatched page for rollback, then flash the one page. The method is in
-   `firmware/arc/README.md` of `ezcoo-fw-tools`. **The owner decides when to flash.**
-3. Apple TV at 1080p, audible Atmos. Write the 16 bit labels below, then capture with `mwrawcap` and again with ezcapture.
-4. Restart playback and repeat, at least 5 times.
+* **`2264` bit 6 always set**, by a firmware patch (`0x0800879E` `00 d0` to `00 bf`): still line code, window start 1. Roll back to the stock page.
+* **Receiver** `2201` = `0E`, `08` and `2203` = `B8`, `D8`, `F8`: no visible change.
+* **Transmitter** `5002` = `FD`, `FE`: no visible change. `FF`: the samples change, but are still line code.
+* **Transmitter audio mode** `5000` = `08`, `10`, `18`: no change seen, with only one of the four audio lines still carrying data.
+* Comparing 4608 registers between HBR and 8 channel PCM showed no other HDMI audio setting that the firmware changes.
 
-Labels, over serial (`WRT B0 <register> <value>`): `5015 04`, `5018 0E`, `5261 07`, `5260 57`, `5264 13`, `5000 00`.
+### M2: apply the labels automatically
 
-| Result | Next |
-|---|---|
-| `F872 4E1F` in the top 16 bits, every time | Best case. E2 is not needed. Go to M2 |
-| Line code, window still moves | The bit is not the answer. Roll back, go to M1b |
-| Line code, window fixed at 4 to 12 | Do E2, then M2 |
-| No audio | Roll back, go to M1b |
+Labels are lost whenever playback restarts, so something on the matrix side has to write them each time HBR arrives on output 1: the
+matrix firmware, or the bridge that already owns the serial port. Not decided. Until then they are written by hand, over serial
+(`WRT B0 <register> <value>`), the first six before the last three:
 
-Risk: HBR to a real AVR on either output may stop working with this patch. Check it before keeping the patch.
+`5015 04`, `5018 0E`, `5261 07`, `5260 57`, `5264 13`, `5000 00`, then `5019 0B`, `5262 03`, `5260 54`.
 
-**M1b.** Look in the firmware for what starts the audio output, and for a register that sets sample width or alignment. Toggling `5000`
-(`60`, then `00`) moves the window, so start with what that register restarts. If nothing fixes the position, stop and review. Do
-not add a retry loop to ezcapture.
-
-### M2: write the labels in firmware
-
-Serial writes are lost whenever playback restarts, so they are for testing only. Patch the firmware to write the labels itself whenever
-HBR arrives, for output 1. Find the routine that writes `5000` and the audio InfoFrame on an audio change. Use the 16 bit
-labels if M1 gives plain samples. If E2 is needed, add `5019 0B`, `5262 03` and `5260 54` for 24 bit.
-
-Done when: after a cold start, a playback restart, a title change and an input change, ezcapture gets audio with no serial command
-sent and the bridge container stopped.
+Done when: after a cold start, a playback restart, a title change and an input change, the card reports 8 channel, 24 bit, 192 kHz LPCM
+with no command sent by hand.
 
 ## Part E: ezcapture
 
-### E1: needed whatever M1 shows
+### E1: parser changes
 
 **E1.1 Varying burst length.** `audio_capture_pin::ShouldChangeMediaType` asks for a reconnect when `dataBurstSize` changes. With this
 stream that would be most bursts, up to 50 a second.
@@ -104,10 +91,10 @@ in `mwcapture/`, as small as possible and with no change in behaviour. Then test
 
 Generate the data in the test. Do not commit recordings: they contain film audio.
 
-**E1.4 Hardware check.** Once M1 gives plain samples: no decoder is needed, and the existing probe should report `TRUEHD`. Confirm one
-delivered sample every 20 ms, no reconnects in the log, and recovery after a seek, a pause and a playback restart.
+**E1.4 Hardware check.** Needs E2. With a usable window the filter should report `TRUEHD`. Confirm one delivered sample every 20 ms, no
+reconnects in the log, and recovery after a seek, a pause and a playback restart.
 
-### E2: line code decoder (only if M1 says so)
+### E2: line code decoder
 
 A new class, `hbr_line_decoder`, header-only, in `mwcapture/`. One 192 sample frame in, 3072 bytes of big endian IEC 61937 out, into
 `mCompressedBuffer`, followed by `ParseBitstreamBuffer(3072)` as usual.
@@ -158,7 +145,7 @@ Search cost matters: this runs on the capture thread every 1 ms. Once locked, de
 **When locked and usable**, set `newAudioFormat.bitDepth` to 16 and `bitDepthInBytes` to 2 **before** `ShouldChangeMediaType`.
 
 **Show the state.** Log each change of lock, `S`, swap and usable. Report "HBR window unusable (slot N)" in the audio status, so that the user
-knows the matrix is at fault.
+knows to restart playback.
 
 **Tests.** Write an encoder in the test: words to subframes (preamble, slots 4 to 11 zero, data in slots 12 to 27 LSB first, V, U, C, parity), to line
 levels, to a 24 bit window at any `S` and swap. Then:
@@ -184,7 +171,7 @@ levels, to a 24 bit window at any `S` and swap. Then:
 
 * Keep the `.vcxproj` and `CMakeLists.txt` files in step, see `AGENTS.md`. Add new tests to both.
 * All five configurations in `.github/workflows/test.yml` must build.
-* README: one short section saying what is supported (1080p, this matrix, patched firmware) and that 4K is not.
+* README: one short section saying what is supported (1080p, this matrix with the labels applied), that some starts need a playback restart, and that 4K is not supported.
 * Say which parts were tested on hardware and which only in unit tests.
 
 ## Not in this plan
