@@ -1,6 +1,6 @@
 # Plan: capture HBR audio (Dolby MAT) on Magewell Pro through an HDMI matrix
 
-Status: proven offline from recordings, nothing implemented. 2026-12-16, based on 1.0.0-beta.12.
+Status: proven offline from recordings, nothing implemented in ezcapture. Updated 2026-12-18, based on 1.0.0-beta.12.
 
 A Magewell Pro Capture HDMI 4K+ delivers no audio for HDMI HBR, the transport an Apple TV uses for Dolby MAT. If an EZCOO
 EZ-MX42HAS-ARC matrix labels the HBR audio as 8 channel, 192 kHz LPCM, the card captures it. When the sample window starts in a usable place, the MAT stream
@@ -16,13 +16,14 @@ Scope is **getting intact MAT bursts through the existing IEC 61937 parser**. De
 | M: make the matrix label HBR as 24 bit LPCM without manual commands | `ezcoo-fw-tools` repo | owner, needs the hardware |
 | E: make ezcapture handle that signal | this repo, branch off `feature/eco-capture` | Windows agent |
 
-**The filter never controls the matrix.** No HTTP, MQTT or serial calls, and no retry loop. ezcapture decodes what arrives, or says
-clearly that it cannot.
+**The filter never controls the matrix.** No HTTP, MQTT or serial calls to it, and no retry loop. ezcapture decodes what arrives, or says
+clearly that it cannot. It reports that state through the existing web API and webhook (E4). Home Assistant reacts to it and the matrix's
+serial bridge sends the commands.
 
 **Known limit:** the matrix starts the sample window at a different place each time audio starts, and only some places can be decoded: 7 of
-the 15 starts measured so far. After an unusable start the user has to restart playback.
+the 16 starts measured so far. After an unusable start the window has to be moved: by the automation in E4, or by restarting playback.
 
-**Order: E1, then E2, then the hardware check E3. Nothing in E1 or E2 has to wait for the matrix.** Plain samples from the matrix were tried and not achieved (see part M), so E2 is needed.
+**Order: E1, then E2, then the hardware check E3, then E4. Nothing in E1 or E2 has to wait for the matrix.** Plain samples from the matrix were tried and not achieved (see part M), so E2 is needed.
 
 ## Evidence
 
@@ -35,7 +36,7 @@ the SDK. ezcapture reads the card with the same call and unpacks samples in the 
   fault, reported to Magewell. Nothing in this plan fixes it.
 * **The samples are not the IEC 61937 words.** They are a 24 bit window onto the 32 bit IEC 60958 subframe, in line code.
 * **The window start differs each time the audio starts** (measured with 16 and 24 bit labels) and then holds through playback, a seek and a pause. Starts seen:
-  5, 6, 8, 9, 12 (usable), 1, 14, 18, 21, 22, 31 (data bits missing, not recoverable). Left and right can also be swapped by one subframe.
+  5, 6, 8, 9, 12 (usable), 1, 14, 18, 21, 22, 29, 31 (data bits missing, not recoverable). Left and right can also be swapped by one subframe.
 * In every recording the burst header starts at pair 0: `Pa` and `Pb` in pair 0, `Pc` in pair 1, `Pd` in pair 1.
 * A paused Apple TV keeps sending valid bursts, a loop of 8.
 * The payload is Dolby MAT, IEC 61937 type `0x16`, one burst every 61440 bytes (3840 samples, 20 ms). No TrueHD major sync was
@@ -55,16 +56,26 @@ All with HBR arriving and the 16 bit labels applied. Every recording still held 
 * **Transmitter audio mode** `5000` = `08`, `10`, `18`: no change seen, with only one of the four audio lines still carrying data.
 * Comparing 4608 registers between HBR and 8 channel PCM showed no other HDMI audio setting that the firmware changes.
 
+* **Output 2** (2026-12-18): the same registers on pages `40` and `42`, the same settings, and the same line code once labelled. Either
+  output can be used.
+
 ### M2: apply the labels automatically
 
-Labels are lost whenever playback restarts, so something on the matrix side has to write them each time HBR arrives on output 1: the
-matrix firmware, or the bridge that already owns the serial port. Not decided. Until then they are written by hand, over serial
-(`WRT B0 <register> <value>`), the first six before the last three:
+Labels are lost whenever playback restarts. The serial bridge in `ezcoo-fw-tools` gets two buttons per output for Home Assistant, both
+disabled by default:
 
-`5015 04`, `5018 0E`, `5261 07`, `5260 57`, `5264 13`, `5000 00`, then `5019 0B`, `5262 03`, `5260 54`.
+* **Label HBR as PCM** writes the labels, only if that output is sending unlabelled HBR, and checks that they were stored.
+* **Move HBR window** writes `60` then `00` to the audio type, which starts the window somewhere else.
 
-Done when: after a cold start, a playback restart, a title change and an input change, the card reports 8 channel, 24 bit, 192 kHz LPCM
-with no command sent by hand.
+E4 has the automation that presses them. By hand, over serial (`WRT B0 <register> <value>`), in this order:
+
+| Output | Labels | Move |
+|---|---|---|
+| 1 | `5015 04`, `5018 0E`, `5019 0B`, `5261 07`, `5262 03`, `5264 13`, `5260 54`, `5000 00` | `5000 60`, `5000 00` |
+| 2 | `4015 04`, `4018 0E`, `4019 0B`, `4261 07`, `4262 03`, `4264 13`, `4260 54`, `4000 00` | `4000 60`, `4000 00` |
+
+Done when, with E4: after a cold start, a playback restart, a title change and an input change, the filter reports `locked` with no
+command sent by hand.
 
 ## Part E: ezcapture
 
@@ -196,6 +207,7 @@ Then:
 | `tog_4`, `hold_1` to `hold_3` | 5 | yes | full data |
 | `atv_1080_24bit` | 14 | no | unusable |
 | `atv_1080_24bit_5` | 31 | no | unusable |
+| `out2` (output 2) | 29 | yes | unusable, 500 bursts by the visible bits |
 
 ### E3: hardware check, after E1 and E2
 
@@ -205,11 +217,92 @@ be applied again first, and the new window may be unusable.
 
 No sound is expected: nothing here decodes MAT.
 
+### E4: report the state, so that Home Assistant can fix it
+
+Add two fields to `status_summary`, and so to `summary` in the state document and the webhook:
+
+| Field | Value | Meaning |
+|---|---|---|
+| `hbr_state` | `none` | ordinary audio, no signal, audio capture off, or still searching |
+| | `no_channels` | there is a video signal but the card reports no audio channels: unlabelled HBR, or no audio at all. It cannot tell which |
+| | `unusable` | line code that cannot be decoded: an unusable `S`, or no lock after 200 ms |
+| | `locked` | usable window, bursts are being parsed |
+| `hbr_attempt` | integer from 0 | goes up by one each time a search ends in `unusable` or `locked` |
+
+* `hbr_attempt` is needed because `web_notifier` skips an update that equals the last one. Without it, a second unusable start in a row would
+  not be sent.
+* A lost frame that ends in the same decision at the same `S` is not a new attempt: otherwise every glitch sends an update.
+* `no_channels` must come from the card's real `wChannelValid` (Debug builds replace 0 with `0x0F`), and must be reported on the path where
+  `LoadSignal` finds no audio. `audioInStatus` alone cannot say it: it is also false when nothing was read. Require it for 1 second first, as it is
+  normal for a moment when the audio changes.
+* Pass both through `audio_input_status`, so that they take the same route as the rest of the status. DeckLink always reports `none` and 0.
+* Reset both when the filter loads and when the audio pin stops.
+* While `unusable`, keep checking for the 3 matches of E2 at any `S`. Moving the window does not have to change the signal status.
+
+Tests: the JSON of both fields, two `unusable` results in a row send two webhook updates, a repeated identical state sends none, and Debug
+builds still report `no_channels`.
+
+Add this automation to `docs/homeassistant.md`, with the fields. It is untested until E4 exists. The card is on output 2 here:
+
+```yaml
+template:
+  - trigger:
+      - trigger: webhook
+        webhook_id: ezcapture-lounge
+        local_only: true
+        allowed_methods: [POST]
+    sensor:
+      - name: Capture HBR state
+        unique_id: ezcapture_hbr_state_push
+        state: "{{ trigger.json.summary.hbr_state | default('none') }}"
+        attributes:
+          attempt: "{{ trigger.json.summary.hbr_attempt | default(0) }}"
+
+automation:
+  - alias: Capture HBR audio
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.capture_hbr_state
+        to: [no_channels, unusable]
+      # HBR can start while the state is already no_channels, which sends no update
+      - trigger: time_pattern
+        seconds: "/15"
+        id: timer
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ states('sensor.capture_hbr_state') in (['no_channels'] if trigger.id == 'timer' else ['no_channels', 'unusable']) }}
+    actions:
+      - repeat:
+          while:
+            - condition: template
+              value_template: >-
+                {{ repeat.index <= 10 and states('sensor.capture_hbr_state') in ['no_channels', 'unusable'] }}
+          sequence:
+            - action: button.press
+              target:
+                entity_id: >-
+                  {{ 'button.hdmi_matrix_output_2_label_hbr_as_pcm' if is_state('sensor.capture_hbr_state', 'no_channels')
+                     else 'button.hdmi_matrix_output_2_move_hbr_window' }}
+            # any update, including the same state with a new attempt number. The timeout covers a lost one
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: sensor.capture_hbr_state
+              timeout: {seconds: 6}
+```
+
+Pressing **Label** when there is no HBR writes nothing, so `no_channels` from a silent source is harmless. At 7 usable starts in 16, ten tries
+all fail about 1 time in 300.
+
+Hardware check, needs the owner: the cases in M2, and the time from the start of playback to `locked`.
+
 ## Finishing
 
 * Keep the `.vcxproj` and `CMakeLists.txt` files in step, see `AGENTS.md`. Add new tests to both.
 * All five configurations in `.github/workflows/test.yml` must build.
-* README: one short section saying what is supported (1080p, this matrix with the labels applied), that some starts need a playback restart, and that 4K is not supported.
+* README: one short section saying what is supported (1080p, this matrix with the labels applied), that some starts need the window moved (E4) or a playback restart, and that 4K is not supported.
 * Say which parts were tested on hardware and which only in unit tests.
 
 ## Not in this plan
