@@ -20,6 +20,8 @@
 
 #include "mw_audio_capture_pin.h"
 
+#include <format>
+
 #define S_PARTIAL_DATABURST    ((HRESULT)2L)
 #define S_POSSIBLE_BITSTREAM    ((HRESULT)3L)
 #define S_NO_CHANNELS    ((HRESULT)2L)
@@ -94,13 +96,12 @@ magewell_audio_capture_pin::magewell_audio_capture_pin(HRESULT* phr, magewell_ca
 	mNotify(nullptr),
 	mCaptureEvent(nullptr),
 	mNotifyEvent(CreateEvent(nullptr, FALSE, FALSE, nullptr)),
-	mDataBurstBuffer(bitstreamBufferSize)
-// initialise to a reasonable default size that is not wastefully large but also is unlikely to need to be expanded very often
+	// initialise to a reasonable default size that is not wastefully large but also is unlikely to need to be expanded very often
+	mParser(bitstreamBufferSize)
 {
 	mCapturedFrame.data = new uint8_t[maxFrameLengthInBytes];
 	mCapturedFrame.length = maxFrameLengthInBytes;
 
-	mDataBurstBuffer.assign(bitstreamBufferSize, 0);
 	DWORD dwInputCount = 0;
 	auto hChannel = pParent->GetChannelHandle();
 	auto hr = MWGetAudioInputSourceArray(hChannel, nullptr, &dwInputCount);
@@ -224,6 +225,7 @@ HRESULT magewell_audio_capture_pin::OnThreadCreate()
 	#endif
 
 	memset(mCompressedBuffer, 0, sizeof(mCompressedBuffer));
+	ResetHbr();
 
 	auto hChannel = mFilter->GetChannelHandle();
 	LoadSignal(&hChannel);
@@ -449,12 +451,12 @@ HRESULT magewell_audio_capture_pin::DoChangeMediaType(const CMediaType* pmt, con
 	long newSize = GetSamplesPerFrame() * newAudioFormat->bitDepthInBytes * newAudioFormat->outputChannelCount;
 	if (newAudioFormat->codec != PCM)
 	{
-		newSize = newAudioFormat->dataBurstSize;
+		newSize = compressedAudioBufferSize(newAudioFormat->codec, newAudioFormat->dataBurstSize);
 	}
 	long oldSize = GetSamplesPerFrame() * mAudioFormat.bitDepthInBytes * mAudioFormat.outputChannelCount;
 	if (mAudioFormat.codec != PCM)
 	{
-		oldSize = mAudioFormat.dataBurstSize;
+		oldSize = compressedAudioBufferSize(mAudioFormat.codec, mAudioFormat.dataBurstSize);
 	}
 	auto shouldRenegotiateOnQueryAccept = newSize != oldSize || mAudioFormat.codec != newAudioFormat->codec;
 	auto retVal = RenegotiateMediaType(pmt, newSize, shouldRenegotiateOnQueryAccept);
@@ -489,6 +491,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			#endif
 
 			mSinceCodecChange = 0;
+			ResetHbr();
 			break;
 		}
 
@@ -499,6 +502,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			#endif
 
 			mSinceCodecChange = 0;
+			ResetHbr();
 			BACKOFF;
 			continue;
 		}
@@ -511,6 +515,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			{
 				mFilter->OnAudioSignalLoaded(&mAudioSignal);
 			}
+			ResetHbr();
 
 			mSinceCodecChange = 0;
 			BACKOFF;
@@ -617,6 +622,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					mSinceLast = 0;
 					mSinceCodecChange = 0;
 					mFrameTs.reset();
+					ResetHbr();
 
 					BACKOFF;
 					continue;
@@ -635,6 +641,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					mSinceLast = 0;
 					mSinceCodecChange = 0;
 					mFrameTs.reset();
+					ResetHbr();
 
 					BACKOFF;
 					continue;
@@ -680,13 +687,13 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					else
 					{
 						// NB: evidence suggests this is harmless but logging for clarity
-						if (mDataBurstSize > 0)
+						if (mParser.BurstSize() > 0)
 						{
 							#ifndef NO_LOGGING
 							LOG_WARNING(mLogData.logger,
 							            "[{}] Audio frame buffered but capture failed ({}), possible packet corruption after {} bytes",
 							            mLogData.prefix,
-							            static_cast<int>(hr), mDataBurstRead);
+							            static_cast<int>(hr), mParser.BurstRead());
 							#endif
 						}
 						else
@@ -741,101 +748,169 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			fwrite(mFrameBuffer, maxFrameLengthInBytes, 1, mRawFile);
 			#endif
 
-			codec* detectedCodec = &newAudioFormat.codec;
-			const auto mightBeBitstream = newAudioFormat.fs >= 48000 && mSinceLast < mBitstreamDetectionWindowLength;
-			const auto examineBitstream = proDevice && (newAudioFormat.codec != PCM || mightBeBitstream ||
-				mDataBurstSize > 0);
-			if (examineBitstream)
+			// HDMI HBR relabelled as 24 bit LPCM by an HDMI matrix arrives as line code, see docs/hbr-over-lpcm-plan.md
+			const auto& sigStatus = mAudioSignal.signalStatus;
+			const auto hbrEligible = proDevice && sigStatus.bLPCM && sigStatus.cBitsPerSample == 24
+				&& sigStatus.dwSampleRate == 192000 && sigStatus.wChannelValid == 0x0F;
+			auto hbrAction = hbr_line_decoder::action::pcm;
+			if (hbrEligible)
 			{
-				#ifndef NO_LOGGING
-				if (!mProbeOnTimer && newAudioFormat.codec == PCM)
+				if (!mHbrActive)
 				{
-					LOG_TRACE_L2(mLogData.logger,
-					             "[{}] Bitstream probe in frame {} - {} {} Hz (since: {} len: {} burst: {})",
-					             mLogData.prefix, mFrameCounter,
-					             codecNames[newAudioFormat.codec], newAudioFormat.fs, mSinceLast,
-					             mBitstreamDetectionWindowLength, mDataBurstSize);
+					ResetHbr();
+					mHbrActive = true;
+					#ifndef NO_LOGGING
+					LOG_INFO(mLogData.logger, "[{}] 8 channel 24 bit 192 kHz LPCM, checking for HBR line code",
+					         mLogData.prefix);
+					#endif
+				}
+				const auto hbr = mHbrDecoder.Process(
+					reinterpret_cast<const uint32_t*>(mAudioSignal.frameInfo.adwSamples),
+					mAudioSignal.frameInfo.iFrame, mAudioSignal.frameInfo.llTimestamp);
+				if (hbr.resetParser)
+				{
+					mParser.Reset();
+				}
+				hbrAction = hbr.act;
+
+				#ifndef NO_LOGGING
+				if (hbr.lostFrame)
+				{
+					LOG_WARNING(mLogData.logger, "[{}] HBR lost frame before {} (iFrame {} ts {})", mLogData.prefix,
+					            mFrameCounter, mAudioSignal.frameInfo.iFrame, mAudioSignal.frameInfo.llTimestamp);
+				}
+				if (hbr.missedHeader)
+				{
+					LOG_WARNING(mLogData.logger, "[{}] HBR burst header missing in frame {}", mLogData.prefix,
+					            mFrameCounter);
+				}
+				if (hbr.parityErrors > 0)
+				{
+					LOG_WARNING(mLogData.logger, "[{}] HBR {} parity errors in frame {} ({} in total)", mLogData.prefix,
+					            hbr.parityErrors, mFrameCounter, mHbrDecoder.ParityErrors());
+				}
+				if (hbr.stateChanged)
+				{
+					const auto& hs = mHbrDecoder.State();
+					LOG_WARNING(mLogData.logger, "[{}] HBR locked: {} slot: {} swapped: {} usable: {} line code: {}",
+					            mLogData.prefix, hs.locked, hs.slot, hs.swapped, hs.usable, hs.lineCode);
 				}
 				#endif
 
-				CopyToBitstreamBuffer(mFrameBuffer);
-
-				uint16_t bufferSize = mAudioFormat.bitDepthInBytes * MWCAP_AUDIO_SAMPLES_PER_FRAME * mAudioFormat.
-					inputChannelCount;
-				auto res = ParseBitstreamBuffer(bufferSize, &detectedCodec);
-				if (S_OK == res || S_PARTIAL_DATABURST == res)
+				const auto& hs = mHbrDecoder.State();
+				if (hs.locked && !hs.usable)
 				{
-					#ifndef NO_LOGGING
-					LOG_TRACE_L2(mLogData.logger, "[{}] Detected bitstream in frame {} {} (res: {:#08x})",
-					             mLogData.prefix, mFrameCounter, codecNames[mDetectedCodec],
-					             static_cast<unsigned long>(res));
-					#endif
-					mProbeOnTimer = false;
-					if (mDetectedCodec == *detectedCodec)
-					{
-						if (mDataBurstPayloadSize > 0) mSinceCodecChange++;
-					}
-					else
-					{
-						mSinceCodecChange = 0;
-						mDetectedCodec = *detectedCodec;
-					}
-					mSinceLast = 0;
-					if (mDataBurstPayloadSize > 0)
-					{
-						#ifndef NO_LOGGING
-						LOG_TRACE_L3(mLogData.logger,
-						             "[{}] Bitstream databurst complete, collected {} bytes from {} frames",
-						             mLogData.prefix, mDataBurstPayloadSize, ++mDataBurstFrameCount);
-						#endif
-						newAudioFormat.dataBurstSize = mDataBurstPayloadSize;
-						mDataBurstFrameCount = 0;
-					}
-					else
-					{
-						if (S_PARTIAL_DATABURST == res) mDataBurstFrameCount++;
-						continue;
-					}
+					PublishHbrStatus(std::format("HBR window unusable (slot {})", hs.slot));
+				}
+				else if (hbrAction == hbr_line_decoder::action::silent)
+				{
+					PublishHbrStatus("HBR not locked");
 				}
 				else
 				{
-					if (++mSinceLast < mBitstreamDetectionWindowLength)
+					PublishHbrStatus("");
+				}
+			}
+			else if (mHbrActive)
+			{
+				ResetHbr();
+			}
+
+			if (hbrEligible && hbrAction != hbr_line_decoder::action::pcm)
+			{
+				// never deliver line code as PCM, it is loud noise
+				if (hbrAction != hbr_line_decoder::action::bitstream)
+				{
+					continue;
+				}
+				// 16 bit IEC 61937 words now, LoadFormat sets this back to 24 bits each time round
+				newAudioFormat.bitDepth = 16;
+				newAudioFormat.bitDepthInBytes = 2;
+				memcpy(mCompressedBuffer, mHbrDecoder.Output(), hbr_line_decoder::output_bytes);
+				// the decoder sees every frame so the parser must too, whatever the probe would do
+				auto res = ParseBitstreamBuffer(hbr_line_decoder::output_bytes, &newAudioFormat, &newAudioFormat.codec);
+				if (!OnBitstreamParsed(res, &newAudioFormat))
+				{
+					continue;
+				}
+			}
+			else if (hbrEligible)
+			{
+				// the decoder has decided it is PCM, a probe would only hold it back for longer
+				mDetectedCodec = PCM;
+				mProbeOnTimer = false;
+				mSinceLast = 0;
+			}
+			else
+			{
+				const auto mightBeBitstream = newAudioFormat.fs >= 48000 && mSinceLast < mBitstreamDetectionWindowLength;
+				const auto examineBitstream = proDevice && (newAudioFormat.codec != PCM || mightBeBitstream ||
+					mParser.BurstSize() > 0);
+				if (examineBitstream)
+				{
+					#ifndef NO_LOGGING
+					if (!mProbeOnTimer && newAudioFormat.codec == PCM)
 					{
-						// skip to the next frame if we're in the initial probe otherwise allow publication downstream to continue
-						if (!mProbeOnTimer)
+						LOG_TRACE_L2(mLogData.logger,
+						             "[{}] Bitstream probe in frame {} - {} {} Hz (since: {} len: {} burst: {})",
+						             mLogData.prefix, mFrameCounter,
+						             codecNames[newAudioFormat.codec], newAudioFormat.fs, mSinceLast,
+						             mBitstreamDetectionWindowLength, mParser.BurstSize());
+					}
+					#endif
+
+					CopyToBitstreamBuffer(mFrameBuffer, &newAudioFormat);
+
+					uint16_t bufferSize = newAudioFormat.bitDepthInBytes * MWCAP_AUDIO_SAMPLES_PER_FRAME *
+						newAudioFormat.inputChannelCount;
+					auto res = ParseBitstreamBuffer(bufferSize, &newAudioFormat, &newAudioFormat.codec);
+					if (S_OK == res || S_PARTIAL_DATABURST == res)
+					{
+						if (!OnBitstreamParsed(res, &newAudioFormat))
 						{
 							continue;
 						}
 					}
 					else
 					{
-						#ifndef NO_LOGGING
-						if (mSinceLast == mBitstreamDetectionWindowLength)
+						if (++mSinceLast < mBitstreamDetectionWindowLength)
 						{
-							LOG_TRACE_L1(mLogData.logger,
-							             "[{}] Probe complete after {} frames, not bitstream (timer? {})",
-							             mLogData.prefix, mSinceLast, mProbeOnTimer);
+							// skip to the next frame if we're in the initial probe otherwise allow publication downstream to continue
+							if (!mProbeOnTimer)
+							{
+								continue;
+							}
 						}
-						#endif
-						mProbeOnTimer = false;
-						mDetectedCodec = PCM;
-						mBytesSincePaPb = 0;
+						else
+						{
+							#ifndef NO_LOGGING
+							if (mSinceLast == mBitstreamDetectionWindowLength)
+							{
+								LOG_TRACE_L1(mLogData.logger,
+								             "[{}] Probe complete after {} frames, not bitstream (timer? {})",
+								             mLogData.prefix, mSinceLast, mProbeOnTimer);
+							}
+							#endif
+							mProbeOnTimer = false;
+							mDetectedCodec = PCM;
+							mParser.ResetBytesSincePaPb();
+						}
 					}
 				}
-			}
-			else
-			{
-				mSinceLast++;
-			}
-			if (proDevice && mSinceLast >= std::lround(mBitstreamDetectionWindowLength * bitstreamDetectionRetryAfter))
-			{
-				#ifndef NO_LOGGING
-				LOG_TRACE_L1(mLogData.logger, "[{}] Triggering bitstream probe after {} frames", mLogData.prefix,
-				             mSinceLast);
-				#endif
-				mProbeOnTimer = true;
-				mSinceLast = 0;
-				mBytesSincePaPb = 0;
+				else
+				{
+					mSinceLast++;
+				}
+				if (proDevice && mSinceLast >= std::lround(mBitstreamDetectionWindowLength * bitstreamDetectionRetryAfter))
+				{
+					#ifndef NO_LOGGING
+					LOG_TRACE_L1(mLogData.logger, "[{}] Triggering bitstream probe after {} frames", mLogData.prefix,
+					             mSinceLast);
+					#endif
+					mProbeOnTimer = true;
+					mSinceLast = 0;
+					mParser.ResetBytesSincePaPb();
+				}
 			}
 
 			// don't try to publish PAUSE_OR_NULL downstream
@@ -874,7 +949,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 				mFilter->OnAudioFormatLoaded(&mAudioFormat);
 			}
 
-			if (newAudioFormat.codec == PCM || mDataBurstPayloadSize > 0)
+			if (newAudioFormat.codec == PCM || mParser.PayloadSize() > 0)
 			{
 				retVal = audio_capture_pin::GetDeliveryBuffer(ppSample, pStartTime, pEndTime, dwFlags);
 				GetReferenceTime(&now);
@@ -927,20 +1002,26 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	if (mAudioFormat.codec != PCM)
 	{
 		#ifndef NO_LOGGING
-		LOG_TRACE_L3(mLogData.logger, "[{}] Sending {} {} bytes", mLogData.prefix, mDataBurstPayloadSize,
+		LOG_TRACE_L3(mLogData.logger, "[{}] Sending {} {} bytes", mLogData.prefix, mParser.PayloadSize(),
 		             codecNames[mAudioFormat.codec]);
 		#endif
 
-		for (auto i = 0; i < mDataBurstPayloadSize; i++)
+		long payloadSize = mParser.PayloadSize();
+		if (payloadSize > sampleSize)
 		{
-			pmsData[i] = mDataBurstBuffer[i];
+			#ifndef NO_LOGGING
+			LOG_ERROR(mLogData.logger, "[{}] Truncating {} byte payload to fit the {} byte sample", mLogData.prefix,
+			          payloadSize, sampleSize);
+			#endif
+			payloadSize = sampleSize;
 		}
-		pms->SetActualDataLength(mDataBurstPayloadSize);
+		memcpy(pmsData, mParser.Payload(), payloadSize);
+		pms->SetActualDataLength(payloadSize);
 		// TODO this is wrong but possibly has no impact
 		samplesCaptured = MWCAP_AUDIO_SAMPLES_PER_FRAME;
-		bytesCaptured = mDataBurstPayloadSize;
-		mDataBurstPayloadSize = 0;
-		ResizeMetrics(mCompressedAudioRefreshRate);
+		bytesCaptured = payloadSize;
+		mParser.PayloadSent();
+		ResizeMetrics(mParser.RefreshRate());
 	}
 	else if (!usesProAudio(mFilter->GetDeviceType()))
 	{
@@ -1157,6 +1238,69 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	return retVal;
 }
 
+// handles a buffer that held bytes of a data burst, returns true if a payload is ready to deliver
+bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* newAudioFormat)
+{
+	if (S_OK != res && S_PARTIAL_DATABURST != res)
+	{
+		return false;
+	}
+	const auto detectedCodec = newAudioFormat->codec;
+	#ifndef NO_LOGGING
+	LOG_TRACE_L2(mLogData.logger, "[{}] Detected bitstream in frame {} {} (res: {:#08x})",
+	             mLogData.prefix, mFrameCounter, codecNames[detectedCodec],
+	             static_cast<unsigned long>(res));
+	#endif
+	mProbeOnTimer = false;
+	const auto payloadSize = mParser.PayloadSize();
+	if (mDetectedCodec == detectedCodec)
+	{
+		if (payloadSize > 0) mSinceCodecChange++;
+	}
+	else
+	{
+		mSinceCodecChange = 0;
+		mDetectedCodec = detectedCodec;
+	}
+	mSinceLast = 0;
+	if (payloadSize > 0)
+	{
+		#ifndef NO_LOGGING
+		LOG_TRACE_L3(mLogData.logger,
+		             "[{}] Bitstream databurst complete, collected {} bytes from {} frames",
+		             mLogData.prefix, payloadSize, ++mDataBurstFrameCount);
+		#endif
+		newAudioFormat->dataBurstSize = payloadSize;
+		mDataBurstFrameCount = 0;
+		return true;
+	}
+	if (S_PARTIAL_DATABURST == res) mDataBurstFrameCount++;
+	return false;
+}
+
+void magewell_audio_capture_pin::ResetHbr()
+{
+	if (mHbrActive)
+	{
+		mParser.Reset();
+	}
+	mHbrDecoder.Reset();
+	mHbrActive = false;
+	PublishHbrStatus("");
+}
+
+void magewell_audio_capture_pin::PublishHbrStatus(const std::string& note)
+{
+	if (note == mHbrStatusNote)
+	{
+		return;
+	}
+	mHbrStatusNote = note;
+	audio_format status(mAudioFormat);
+	status.statusNote = note;
+	mFilter->OnAudioFormatLoaded(&status);
+}
+
 void magewell_audio_capture_pin::StopCapture()
 {
 	if (usesProAudio(mFilter->GetDeviceType()))
@@ -1181,7 +1325,7 @@ bool magewell_audio_capture_pin::ProposeBuffers(ALLOCATOR_PROPERTIES* pPropertie
 	}
 	else
 	{
-		pProperties->cbBuffer = mDataBurstBuffer.size();
+		pProperties->cbBuffer = compressedAudioBufferSize(mAudioFormat.codec, mAudioFormat.dataBurstSize);
 	}
 	if (pProperties->cBuffers < 1)
 	{
@@ -1191,12 +1335,12 @@ bool magewell_audio_capture_pin::ProposeBuffers(ALLOCATOR_PROPERTIES* pPropertie
 	return true;
 }
 
-// copies the inbound byte stream into a format that can be probed
-void magewell_audio_capture_pin::CopyToBitstreamBuffer(BYTE* buf)
+// copies the inbound byte stream into a format that can be probed, in the format of the frame being parsed
+void magewell_audio_capture_pin::CopyToBitstreamBuffer(const BYTE* buf, const audio_format* format)
 {
 	// copies from input to output skipping zero bytes and with a byte swap per sample
 	auto bytesCopied = 0;
-	for (auto pairIdx = 0; pairIdx < mAudioFormat.inputChannelCount / 2; ++pairIdx)
+	for (auto pairIdx = 0; pairIdx < format->inputChannelCount / 2; ++pairIdx)
 	{
 		for (auto sampleIdx = 0; sampleIdx < MWCAP_AUDIO_SAMPLES_PER_FRAME; sampleIdx++)
 		{
@@ -1204,11 +1348,11 @@ void magewell_audio_capture_pin::CopyToBitstreamBuffer(BYTE* buf)
 			int inStartR = (sampleIdx * MWCAP_AUDIO_MAX_NUM_CHANNELS + pairIdx + MWCAP_AUDIO_MAX_NUM_CHANNELS / 2) *
 				maxBitDepthInBytes;
 			// a pair is 2 channels wide so pair N starts at channel 2N in the interleaved output
-			int outStart = (sampleIdx * mAudioFormat.inputChannelCount + pairIdx * 2) * mAudioFormat.bitDepthInBytes;
-			for (int byteIdx = 0; byteIdx < mAudioFormat.bitDepthInBytes; ++byteIdx)
+			int outStart = (sampleIdx * format->inputChannelCount + pairIdx * 2) * format->bitDepthInBytes;
+			for (int byteIdx = 0; byteIdx < format->bitDepthInBytes; ++byteIdx)
 			{
 				auto outL = outStart + byteIdx;
-				auto outR = outStart + mAudioFormat.bitDepthInBytes + byteIdx;
+				auto outR = outStart + format->bitDepthInBytes + byteIdx;
 				auto inL = inStartL + maxBitDepthInBytes - byteIdx - 1;
 				auto inR = inStartR + maxBitDepthInBytes - byteIdx - 1;
 				// byte swap because compressed audio is big endian 
@@ -1224,215 +1368,66 @@ void magewell_audio_capture_pin::CopyToBitstreamBuffer(BYTE* buf)
 	#endif
 }
 
-// probes a non PCM buffer for the codec based on format of the IEC 61937 dataframes and/or copies the content to the data burst burffer
-HRESULT magewell_audio_capture_pin::ParseBitstreamBuffer(uint16_t bufSize, enum codec** codec)
+// probes mCompressedBuffer for the codec based on format of the IEC 61937 dataframes and/or copies the content to the
+// data burst buffer
+HRESULT magewell_audio_capture_pin::ParseBitstreamBuffer(uint16_t bufSize, const audio_format* format,
+                                                         codec* detectedCodec)
 {
-	uint16_t bytesRead = 0;
-	bool copiedBytes = false;
-	bool partialDataBurst = false;
-	bool maybeBitstream = false;
+	iec61937_parser::parse_events ev;
+	const auto res = mParser.Parse(mCompressedBuffer, bufSize, format->fs, MWCAP_AUDIO_SAMPLES_PER_FRAME,
+	                               *detectedCodec, ev);
 
 	#ifndef NO_LOGGING
-	bool foundPause = **codec == PAUSE_OR_NULL;
+	if (ev.foundPaPb)
+	{
+		LOG_TRACE_L2(mLogData.logger, "[{}] Found PaPb ({} since last)", mLogData.prefix, ev.paPbBytesSinceLast);
+	}
+	if (ev.unknownDataType)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] Unknown IEC61937 datatype {} will be treated as PAUSE", mLogData.prefix,
+		            ev.unknownDataTypeValue);
+	}
+	if (ev.droppedOversizeBurst)
+	{
+		LOG_WARNING(mLogData.logger, "[{}] Dropped TrueHD burst of {} bytes, more than fits in the repetition period",
+		            mLogData.prefix, ev.droppedBurstSize);
+	}
+	if (ev.enteredPause)
+	{
+		LOG_TRACE_L2(mLogData.logger, "[{}] Found PAUSE_OR_NULL ({}) with burst size {}, start skipping",
+		             mLogData.prefix, ev.pauseDataType, ev.pauseBurstSize);
+	}
+	if (ev.exitedPause)
+	{
+		LOG_TRACE_L2(mLogData.logger, "[{}] Exiting PAUSE_OR_NULL skip mode", mLogData.prefix);
+	}
+	if (ev.foundCodec)
+	{
+		LOG_TRACE_L2(mLogData.logger, "[{}] Found codec {} with burst size {}", mLogData.prefix,
+		             codecNames[ev.foundCodecType], ev.foundBurstSize);
+	}
 	#endif
 
-	while (bytesRead < bufSize)
+	#ifdef RECORD_ENCODED
+	if (ev.completedBurst)
 	{
-		uint16_t remainingInBurst = std::max(mDataBurstSize - mDataBurstRead, 0);
-		if (remainingInBurst > 0)
-		{
-			uint16_t remainingInBuffer = bufSize - bytesRead;
-			auto toCopy = std::min(remainingInBurst, remainingInBuffer);
-			#ifndef NO_LOGGING
-			LOG_TRACE_L3(mLogData.logger, "[{}] Copying {} bytes of databurst from {}-{} to {}-{}", mLogData.prefix,
-			             toCopy,
-			             bytesRead, bytesRead + toCopy - 1, mDataBurstRead, mDataBurstRead + toCopy - 1);
-			#endif
-			for (auto i = 0; i < toCopy; i++)
-			{
-				mDataBurstBuffer[mDataBurstRead + i] = mCompressedBuffer[bytesRead + i];
-			}
-			bytesRead += toCopy;
-			mDataBurstRead += toCopy;
-			remainingInBurst -= toCopy;
-			mBytesSincePaPb += toCopy;
-			copiedBytes = true;
-
-			if (remainingInBurst == 0)
-			{
-				mDataBurstPayloadSize = mDataBurstSize;
-				#ifdef RECORD_ENCODED
-				LOG_TRACE_L3(mLogData.logger, "[{}] encoder_out,{},{}", mLogData.prefix, mFrameCounter, mDataBurstSize);
-				fwrite(mDataBurstBuffer.data(), mDataBurstSize, 1, mEncodedOutFile);
-				#endif
-			}
-		}
-		// more to read = will need another frame
-		if (remainingInBurst > 0)
-		{
-			partialDataBurst = true;
-			continue;
-		}
-
-		// no more to read so reset the databurst state ready for the next frame
-		mDataBurstSize = mDataBurstRead = 0;
-
-		// burst complete so search the frame for the PaPb preamble F8 72 4E 1F (248 114 78 31)
-		for (; (bytesRead < bufSize) && mPaPbBytesRead != 4; ++bytesRead, ++mBytesSincePaPb)
-		{
-			if (mCompressedBuffer[bytesRead] == 0xf8 && mPaPbBytesRead == 0
-				|| mCompressedBuffer[bytesRead] == 0x72 && mPaPbBytesRead == 1
-				|| mCompressedBuffer[bytesRead] == 0x4e && mPaPbBytesRead == 2
-				|| mCompressedBuffer[bytesRead] == 0x1f && mPaPbBytesRead == 3)
-			{
-				if (++mPaPbBytesRead == 4)
-				{
-					mDataBurstSize = mDataBurstRead = 0;
-					bytesRead++;
-					#ifndef NO_LOGGING
-					if (!foundPause)
-						LOG_TRACE_L2(mLogData.logger, "[{}] Found PaPb at position {}-{} ({} since last)", mLogData.prefix,
-					             bytesRead - 4, bytesRead, mBytesSincePaPb);
-					#endif
-					// e.g. 24576 / 768 = 32 for EAC3 will produce a new output sample every 32nd inbound sample
-					// at 192kHz there are 1000 samples per second hence effective sample rate is 1000 / 32 = ~31Hzd
-					mCompressedAudioRefreshRate = static_cast<double>(mAudioFormat.fs / MWCAP_AUDIO_SAMPLES_PER_FRAME) /
-						((mBytesSincePaPb - 3) / bufSize);
-					mBytesSincePaPb = 4;
-					maybeBitstream = false;
-					break;
-				}
-			}
-			else
-			{
-				mPaPbBytesRead = 0;
-			}
-		}
-
-		if (mPaPbBytesRead == 1 || mPaPbBytesRead == 2 || mPaPbBytesRead == 3)
-		{
-			#ifndef NO_LOGGING
-			if (!foundPause)
-			{
-				LOG_TRACE_L3(mLogData.logger, "[{}] PaPb {} bytes found", mLogData.prefix, mPaPbBytesRead);
-			}
-			#endif
-			maybeBitstream = true;
-			continue;
-		}
-
-		// grab PcPd preamble words
-		uint8_t bytesToCopy = std::min(bufSize - bytesRead, 4 - mPcPdBytesRead);
-		if (bytesToCopy > 0)
-		{
-			memcpy(mPcPdBuffer, mCompressedBuffer + bytesRead, bytesToCopy);
-			mPcPdBytesRead += bytesToCopy;
-			bytesRead += bytesToCopy;
-			mBytesSincePaPb += bytesToCopy;
-			copiedBytes = true;
-		}
-
-		if (mPcPdBytesRead != 4)
-		{
-			#ifndef NO_LOGGING
-			if (!foundPause && mPcPdBytesRead != 0)
-				LOG_TRACE_L3(mLogData.logger, "[{}] Found PcPd at position {} but only {} bytes available", mLogData.prefix,
-			             bytesRead - bytesToCopy, bytesToCopy);
-			#endif
-			continue;
-		}
-
-		mDataBurstSize = ((static_cast<uint16_t>(mPcPdBuffer[2]) << 8) + static_cast<uint16_t>(mPcPdBuffer[3]));
-		auto dt = static_cast<uint8_t>(mPcPdBuffer[1] & 0x7f);
-		GetCodecFromIEC61937Preamble(IEC61937DataType{dt}, &mDataBurstSize, *codec);
-
-		// ignore PAUSE_OR_NULL, start search again
-		if (**codec == PAUSE_OR_NULL)
-		{
-			#ifndef NO_LOGGING
-			if (!foundPause)
-			{
-				foundPause = true;
-				LOG_TRACE_L2(mLogData.logger, "[{}] Found PAUSE_OR_NULL ({}) with burst size {}, start skipping",
-				             mLogData.prefix, dt, mDataBurstSize);
-			}
-			#endif
-			mPaPbBytesRead = mPcPdBytesRead = 0;
-			mDataBurstSize = mDataBurstPayloadSize = mDataBurstRead = 0;
-			continue;
-		}
-
-		#ifndef NO_LOGGING
-		if (foundPause)
-		{
-			LOG_TRACE_L2(mLogData.logger, "[{}] Exiting PAUSE_OR_NULL skip mode", mLogData.prefix);
-			foundPause = false;
-		}
-		#endif
-
-		if (mDataBurstBuffer.size() > mDataBurstSize)
-		{
-			mDataBurstBuffer.clear();
-		}
-		if (mDataBurstBuffer.size() < mDataBurstSize)
-		{
-			mDataBurstBuffer.resize(mDataBurstSize);
-		}
-
-		mPaPbBytesRead = mPcPdBytesRead = 0;
-		#ifndef NO_LOGGING
-		LOG_TRACE_L2(mLogData.logger, "[{}] Found codec {} with burst size {}", mLogData.prefix,
-		             codecNames[static_cast<int>(**codec)], mDataBurstSize);
-		#endif
+		LOG_TRACE_L3(mLogData.logger, "[{}] encoder_out,{},{}", mLogData.prefix, mFrameCounter, mParser.PayloadSize());
+		fwrite(mParser.Payload(), mParser.PayloadSize(), 1, mEncodedOutFile);
 	}
-	return partialDataBurst
-		       ? S_PARTIAL_DATABURST
-		       : maybeBitstream
-		       ? S_POSSIBLE_BITSTREAM
-		       : copiedBytes
-		       ? S_OK
-		       : S_FALSE;
-}
+	#endif
 
-// identifies codecs that are known/expected to be carried via HDMI in an AV setup
-// from IEC 61937-2 Table 2
-HRESULT magewell_audio_capture_pin::GetCodecFromIEC61937Preamble(const IEC61937DataType dataType, uint16_t* burstSize,
-                                                                 codec* codec)
-{
-	switch (dataType & 0xff)
+	switch (res)
 	{
-	case IEC61937_AC3:
-		*burstSize /= 8; // bits
-		*codec = AC3;
-		break;
-	case IEC61937_DTS1:
-	case IEC61937_DTS2:
-	case IEC61937_DTS3:
-		*burstSize /= 8; // bits
-		*codec = DTS;
-		break;
-	case IEC61937_DTSHD:
-		*codec = DTSHD;
-		break;
-	case IEC61937_EAC3:
-		*codec = EAC3;
-		break;
-	case IEC61937_TRUEHD:
-		*codec = TRUEHD;
-		break;
-	case IEC61937_NULL:
-	case IEC61937_PAUSE:
-		*codec = PAUSE_OR_NULL;
-		break;
+	case iec61937_parser::parse_result::ok:
+		return S_OK;
+	case iec61937_parser::parse_result::partial_burst:
+		return S_PARTIAL_DATABURST;
+	case iec61937_parser::parse_result::possible_bitstream:
+		return S_POSSIBLE_BITSTREAM;
+	case iec61937_parser::parse_result::nothing:
 	default:
-		*codec = PAUSE_OR_NULL;
-		#ifndef NO_LOGGING
-		LOG_WARNING(mLogData.logger, "[{}] Unknown IEC61937 datatype {} will be treated as PAUSE", mLogData.prefix,
-		            dataType & 0xff);
-		#endif
-		break;
+		return S_FALSE;
 	}
-	return S_OK;
 }
 
 void magewell_audio_capture_pin::LoadFormat(audio_format* audioFormat, const audio_signal* audioSignal) const

@@ -1314,7 +1314,7 @@ void capture_filter::OnAudioFormatLoaded(audio_format* af)
 {
 	mAudioOutputStatus.audioOutChannelLayout = af->channelLayout;
 	mAudioOutputStatus.audioOutBitDepth = af->bitDepth;
-	mAudioOutputStatus.audioOutCodec = codecNames[af->codec];
+	mAudioOutputStatus.audioOutCodec = af->statusNote.empty() ? codecNames[af->codec] : af->statusNote;
 	mAudioOutputStatus.audioOutFs = af->fs;
 	constexpr double epsilon = 1e-6;
 	mAudioOutputStatus.audioOutLfeOffset = std::abs(af->lfeLevelAdjustment - unity) <= epsilon * std::abs(

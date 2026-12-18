@@ -15,6 +15,7 @@ Supports
 * Non linear PCM audio (magewell pro and eco pcie only)
 * SDR and HDR video formats
 * Dolby Vision via the HDMI RGB tunnel (see [Dolby Vision](#dolby-vision))
+* Dolby MAT (HDMI HBR audio) through an HDMI matrix on Magewell Pro, experimental (see [HBR audio through an HDMI matrix](#hbr-audio-through-an-hdmi-matrix))
 * automatic reaction to audio codec changes or video format changes
 * automatic refresh rate switching
 
@@ -460,6 +461,15 @@ BGR24 needs 3 bytes per pixel, 1080p60 fits a 5Gbps USB link but 4K needs a 10Gb
 * Blackmagic support is untested on hardware. It follows [videoprocessor](https://github.com/billslack2/videoprocessor), which decodes a live DeckLink 4K23.976 tunnel captured as `r210`. [The test plan](docs/dolby-vision-capture-plan.md#test-protocol) describes how to check a card
 * Magewell USB support is untested on hardware and there is no evidence that USB cards pass the pixels through unchanged
 * only the L1 (scene brightness) metadata is passed on, other levels (trims etc.) are ignored
+
+## HBR audio through an HDMI matrix
+
+Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI HBR, which is how an Apple TV sends Dolby MAT. An EZCOO EZ-MX42HAS-ARC matrix can label that audio as 8 channel, 24 bit, 192 kHz LPCM, the card then captures it and the filter recovers the IEC 61937 stream and sends it downstream as TrueHD. Details are in [docs/hbr-over-lpcm-plan.md](docs/hbr-over-lpcm-plan.md).
+
+* 1080p only. At 4K the card loses samples of any 8 channel audio at 192 kHz, so 4K is not supported.
+* The labels have to be applied on the matrix each time playback starts. The filter never talks to the matrix.
+* Only some starts can be decoded. If the audio status shows `HBR window unusable (slot N)`, restart playback.
+* Nothing in the filter decodes MAT yet, so expect no sound from it.
 
 ## Logging
 

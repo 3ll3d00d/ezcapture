@@ -1,6 +1,8 @@
 # Plan: capture HBR audio (Dolby MAT) on Magewell Pro through an HDMI matrix
 
-Status: proven offline from recordings, nothing implemented in ezcapture. Updated 2026-12-18, based on 1.0.0-beta.12.
+Status: E1 and E2 implemented and unit tested (`mwcapture/iec61937_parser.h`, `mwcapture/hbr_line_decoder.h`,
+`mwcapture-test/hbr_test.cpp`). Every recording in the table under E2 gives the expected result when
+run through `tools/hbr_replay`. Not yet run on hardware (E3). E4 not started. Updated 2026-12-18, based on 1.0.0-beta.12.
 
 A Magewell Pro Capture HDMI 4K+ delivers no audio for HDMI HBR, the transport an Apple TV uses for Dolby MAT. If an EZCOO
 EZ-MX42HAS-ARC matrix labels the HBR audio as 8 channel, 192 kHz LPCM, the card captures it. When the sample window starts in a usable place, the MAT stream

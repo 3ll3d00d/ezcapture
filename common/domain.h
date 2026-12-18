@@ -706,6 +706,16 @@ static const std::string codecNames[8] = {
 	"PAUSE_OR_NULL"
 };
 
+// the most a TrueHD/MAT data burst can hold: the 61440 byte repetition period less the 8 byte preamble
+constexpr uint16_t maxTrueHdDataBurstSize = 61440 - 8;
+
+// The buffer a compressed audio codec needs downstream. MAT bursts vary in length from one burst to the next so a
+// TrueHD buffer is sized once for the largest burst, any other codec needs a buffer the size of its data burst.
+inline uint16_t compressedAudioBufferSize(codec c, uint16_t dataBurstSize)
+{
+	return c == TRUEHD ? maxTrueHdDataBurstSize : dataBurstSize;
+}
+
 struct audio_format
 {
 	boolean pcm{true};
@@ -727,6 +737,8 @@ struct audio_format
 	codec codec{PCM};
 	// encoded content only
 	uint16_t dataBurstSize{0};
+	// shown in place of the codec name in the audio status when not empty, e.g. to explain why nothing is delivered
+	std::string statusNote;
 };
 
 enum frame_writer_strategy :uint8_t

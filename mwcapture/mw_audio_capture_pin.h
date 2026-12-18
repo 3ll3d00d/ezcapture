@@ -23,6 +23,8 @@
 
 #include "mw_capture_filter.h"
 #include "audio_capture_pin.h"
+#include "iec61937_parser.h"
+#include "hbr_line_decoder.h"
 
 /**
  * An audio stream flowing from the capture device to an output pin.
@@ -34,9 +36,8 @@ public:
 	magewell_audio_capture_pin(HRESULT* phr, magewell_capture_filter* pParent, bool pPreview);
 	~magewell_audio_capture_pin() override;
 
-	void CopyToBitstreamBuffer(BYTE* buf);
-	HRESULT ParseBitstreamBuffer(uint16_t bufSize, enum codec** codec);
-	HRESULT GetCodecFromIEC61937Preamble(enum IEC61937DataType dataType, uint16_t* burstSize, enum codec* codec);
+	void CopyToBitstreamBuffer(const BYTE* buf, const audio_format* format);
+	HRESULT ParseBitstreamBuffer(uint16_t bufSize, const audio_format* format, codec* detectedCodec);
 
 	//////////////////////////////////////////////////////////////////////////
 	//  CBaseOutputPin
@@ -108,19 +109,15 @@ protected:
 	uint64_t mFrameBufferLen{0}; // reportedly always be 480 samples (so 1920 bytes)
 	// IEC61937 processing
 	uint32_t mBitstreamDetectionWindowLength{std::numeric_limits<uint32_t>::max()};
-	uint8_t mPaPbBytesRead{0};
-	BYTE mPcPdBuffer[4];
-	uint8_t mPcPdBytesRead{0};
 	uint16_t mDataBurstFrameCount{0};
-	uint16_t mDataBurstRead{0};
-	uint16_t mDataBurstSize{0};
-	uint16_t mDataBurstPayloadSize{0};
-	uint32_t mBytesSincePaPb{0};
-	double mCompressedAudioRefreshRate{0.0};
 	uint64_t mSinceCodecChange{0};
-	bool mPacketMayBeCorrupt{false};
 	BYTE mCompressedBuffer[maxFrameLengthInBytes];
-	std::vector<BYTE> mDataBurstBuffer; // variable size
+	iec61937_parser mParser;
+	// HBR relabelled as 24 bit LPCM by an HDMI matrix, see docs/hbr-over-lpcm-plan.md
+	hbr_line_decoder mHbrDecoder;
+	// false until the first eligible frame after a reset of the decoder
+	bool mHbrActive{false};
+	std::string mHbrStatusNote;
 	std::unique_ptr<audio_capture> mAudioCapture;
 	captured_frame mCapturedFrame{};
 
@@ -144,6 +141,9 @@ protected:
 	HRESULT LoadSignal(HCHANNEL* hChannel);
 	HRESULT DoChangeMediaType(const CMediaType* pmt, const audio_format* newAudioFormat);
 	void StopCapture();
+	bool OnBitstreamParsed(HRESULT res, audio_format* newAudioFormat);
+	void ResetHbr();
+	void PublishHbrStatus(const std::string& note);
 	bool ProposeBuffers(ALLOCATOR_PROPERTIES* pProperties) override;
 	void DoThreadDestroy() override;
 };

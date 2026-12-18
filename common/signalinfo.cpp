@@ -593,7 +593,7 @@ HRESULT CSignalInfoProp::Reload(audio_output_status* payload)
 	{
 		return S_OK;
 	}
-	WCHAR buffer[28];
+	WCHAR buffer[40];
 	_snwprintf_s(buffer, _TRUNCATE, L"%hs", payload->audioOutCodec.c_str());
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_CODEC, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
 	_snwprintf_s(buffer, _TRUNCATE, L"%d bit", payload->audioOutBitDepth);

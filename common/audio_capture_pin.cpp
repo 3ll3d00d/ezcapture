@@ -254,8 +254,9 @@ bool audio_capture_pin::ShouldChangeMediaType(audio_format* newAudioFormat)
 			newAudioFormat->channelAllocation);
 		#endif
 	}
-	if (mAudioFormat.codec != PCM && newAudioFormat->codec != PCM && mAudioFormat.dataBurstSize != newAudioFormat->
-		dataBurstSize)
+	if (mAudioFormat.codec != PCM && newAudioFormat->codec != PCM
+		&& compressedAudioBufferSize(mAudioFormat.codec, mAudioFormat.dataBurstSize)
+		!= compressedAudioBufferSize(newAudioFormat->codec, newAudioFormat->dataBurstSize))
 	{
 		reconnect = true;
 		#ifndef NO_LOGGING
