@@ -2,7 +2,7 @@
 
 Status: E1 and E2 implemented and unit tested (`mwcapture/iec61937_parser.h`, `mwcapture/hbr_line_decoder.h`,
 `mwcapture-test/hbr_test.cpp`). Every recording in the table under E2 gives the expected result when
-run through `tools/hbr_replay`. Not yet run on hardware (E3). E4 not started. Updated 2026-12-18, based on 1.0.0-beta.12.
+run through `tools/hbr_replay`. E4 implemented and unit tested. Nothing has run on hardware yet (E3). Updated 2026-12-18, based on 1.0.0-beta.12.
 
 A Magewell Pro Capture HDMI 4K+ delivers no audio for HDMI HBR, the transport an Apple TV uses for Dolby MAT. If an EZCOO
 EZ-MX42HAS-ARC matrix labels the HBR audio as 8 channel, 192 kHz LPCM, the card captures it. When the sample window starts in a usable place, the MAT stream
@@ -244,59 +244,15 @@ Add two fields to `status_summary`, and so to `summary` in the state document an
 Tests: the JSON of both fields, two `unusable` results in a row send two webhook updates, a repeated identical state sends none, and Debug
 builds still report `no_channels`.
 
-Add this automation to `docs/homeassistant.md`, with the fields. It is untested until E4 exists. The card is on output 2 here:
+The automation is in [homeassistant.md](homeassistant.md#example-hbr-audio-through-an-hdmi-matrix), untested until the bridge has its buttons. At 7
+usable starts in 16, ten moves all fail about 1 time in 300.
 
-```yaml
-template:
-  - trigger:
-      - trigger: webhook
-        webhook_id: ezcapture-lounge
-        local_only: true
-        allowed_methods: [POST]
-    sensor:
-      - name: Capture HBR state
-        unique_id: ezcapture_hbr_state_push
-        state: "{{ trigger.json.summary.hbr_state | default('none') }}"
-        attributes:
-          attempt: "{{ trigger.json.summary.hbr_attempt | default(0) }}"
+**As implemented** (`mwcapture/hbr_status_tracker.h`), where it differs from the above:
 
-automation:
-  - alias: Capture HBR audio
-    mode: single
-    max_exceeded: silent
-    triggers:
-      - trigger: state
-        entity_id: sensor.capture_hbr_state
-        to: [no_channels, unusable]
-      # HBR can start while the state is already no_channels, which sends no update
-      - trigger: time_pattern
-        seconds: "/15"
-        id: timer
-    conditions:
-      - condition: template
-        value_template: >-
-          {{ states('sensor.capture_hbr_state') in (['no_channels'] if trigger.id == 'timer' else ['no_channels', 'unusable']) }}
-    actions:
-      - repeat:
-          while:
-            - condition: template
-              value_template: >-
-                {{ repeat.index <= 10 and states('sensor.capture_hbr_state') in ['no_channels', 'unusable'] }}
-          sequence:
-            - action: button.press
-              target:
-                entity_id: >-
-                  {{ 'button.hdmi_matrix_output_2_label_hbr_as_pcm' if is_state('sensor.capture_hbr_state', 'no_channels')
-                     else 'button.hdmi_matrix_output_2_move_hbr_window' }}
-            # any update, including the same state with a new attempt number. The timeout covers a lost one
-            - wait_for_trigger:
-                - trigger: state
-                  entity_id: sensor.capture_hbr_state
-              timeout: {seconds: 6}
-```
-
-Pressing **Label** when there is no HBR writes nothing, so `no_channels` from a silent source is harmless. At 7 usable starts in 16, ten tries
-all fail about 1 time in 300.
+* The last state is kept while a search runs, and until ordinary audio has lasted 1 second. A `none` in the middle of a label or a move would end
+  the automation's loop, and the next `unusable` would start another 10 tries.
+* `no_channels` is read before the check for an audio InfoFrame, which returns early.
+* The automation only acts at 1080p, and presses Label once per 15 second timer rather than in a loop.
 
 Hardware check, needs the owner: the cases in M2, and the time from the start of playback to `locked`.
 
@@ -312,3 +268,71 @@ Hardware check, needs the owner: the cases in M2, and the time from the start of
 * Decoding MAT to PCM or objects.
 * 4K.
 * HBR without the matrix. The driver reports no channels for it. Asked in the Magewell ticket.
+
+## Addendum: how to run E3
+
+Added 2026-12-19. It covers E1, E2 and E4 together. Not run yet.
+
+**Mute anything else that could play the matrix's output.** Once labelled, the audio is full scale noise to anything except this filter. Expect
+silence from the filter itself.
+
+### Set up
+
+1. Build the `ReleaseTrace` configuration through the solution (the project alone does not have the configuration mapping), or use a with-logging
+   build that includes E4. Copy `mwcapture.ax` to a permanent folder on the capture host as `mwcapture-trace.ax`.
+2. Close the player, then run `regsvr32 mwcapture-trace.ax` from an admin prompt in that folder.
+3. Select **Magewell Pro Capture (Trace)** in the player, with audio capture on.
+4. Set the Apple TV to 1080p and play a title that sends Dolby MAT.
+
+### Steps
+
+Note the clock time of each step, to match it to the log. The registers are for output 2, see M2 for output 1.
+
+1. **No labels.** Wait 5 seconds.
+2. **Label the audio**, over serial, in this order. Do not use `matrix_relabel.py apply` from the `tools/mwrawcap` branch: it only does output 1 and
+   does not write all of these registers.
+
+   ```
+   WRT B0 4015 04
+   WRT B0 4018 0E
+   WRT B0 4019 0B
+   WRT B0 4261 07
+   WRT B0 4262 03
+   WRT B0 4264 13
+   WRT B0 4260 54
+   WRT B0 4000 00
+   ```
+
+3. **Move the window** if the state is `unusable`, waiting 5 seconds between tries, until it locks. If it locks straight away, move it a few times
+   anyway, to see what the card reports during a move.
+
+   ```
+   WRT B0 4000 60
+   WRT B0 4000 00
+   ```
+
+4. **Once locked**, play for a minute, then seek, then pause for 10 seconds and resume.
+5. **Stop and restart playback.** The labels are lost, so repeat step 2.
+
+### What to look for
+
+The log is `%TEMP%\MagewellTrace_<date>_<time>.log`. This finds the relevant lines:
+
+```powershell
+Select-String "$env:TEMP\MagewellTrace_2*.log" -Pattern 'HBR|No valid audio channels|AudioFormat changed|Audio signal change'
+```
+
+| Step | Expect |
+|---|---|
+| 1 | `HBR state: no channels` after about 1 second |
+| 2 | `HBR state: unusable` or `locked`, `attempt: 1` |
+| 3 | the attempt number goes up with each move, and `none` never appears |
+| 4 | one `AudioFormat changed` after the first lock and no more. It recovers from the seek and the pause by itself |
+| 5 | `no channels`, then a new attempt after labelling |
+
+While locked, the full log also has about 50 `Found codec` lines a second, one for each burst, and the property page shows `TrueHD`.
+
+* `none` in step 3 means ordinary audio lasted longer than `settle_ms` in `hbr_status_tracker.h`, which then has to be raised.
+* `not able to reconnect` means the player refused the TrueHD format. The decoder can still be working, so check for `locked`.
+
+Afterwards, power cycle the matrix to clear the labels, and run the ezcapture installer again to go back to its own trace build.

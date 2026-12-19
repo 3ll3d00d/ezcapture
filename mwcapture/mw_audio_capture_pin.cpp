@@ -270,6 +270,7 @@ void magewell_audio_capture_pin::DoThreadDestroy()
 		MWUnregisterNotify(mFilter->GetChannelHandle(), mNotify);
 	}
 	StopCapture();
+	PublishHbrState(mHbrStatus.Reset());
 	if (mCaptureEvent)
 	{
 		CloseHandle(mCaptureEvent);
@@ -284,8 +285,10 @@ HRESULT magewell_audio_capture_pin::LoadSignal(HCHANNEL* hChannel)
 		#ifndef NO_LOGGING
 		LOG_ERROR(mLogData.logger, "[{}] LoadSignal MWGetAudioSignalStatus", mLogData.prefix);
 		#endif
+		mNoChannels = false;
 		return S_FALSE;
 	}
+	mNoChannels = mAudioSignal.signalStatus.wChannelValid == 0;
 
 	MWCAP_INPUT_SPECIFIC_STATUS status;
 	hr = MWGetInputSpecificStatus(*hChannel, &status);
@@ -503,11 +506,23 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 			mSinceCodecChange = 0;
 			ResetHbr();
+			PublishHbrState(mHbrStatus.Reset());
 			BACKOFF;
 			continue;
 		}
 
 		auto sigLoaded = LoadSignal(&hChannel);
+		if (proDevice)
+		{
+			if (mNoChannels)
+			{
+				PublishHbrState(mHbrStatus.OnNoChannels(GetTickCount64()));
+			}
+			else if (S_OK != sigLoaded || mAudioSignal.signalStatus.cBitsPerSample == 0)
+			{
+				PublishHbrState(mHbrStatus.OnOther(GetTickCount64()));
+			}
+		}
 
 		if (S_OK != sigLoaded)
 		{
@@ -587,6 +602,11 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			LOG_TRACE_L1(mLogData.logger, "[{}] Wait for frame failed, retrying", mLogData.prefix);
 			#endif
 			continue;
+		}
+
+		if (dwRet == WAIT_TIMEOUT && !checkQueue && proDevice && !mNoChannels)
+		{
+			PublishHbrState(mHbrStatus.OnOther(GetTickCount64()));
 		}
 
 		if (notified || checkQueue)
@@ -772,6 +792,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					mParser.Reset();
 				}
 				hbrAction = hbr.act;
+				PublishHbrState(mHbrStatus.OnDecoded(hbr, mHbrDecoder.State(), GetTickCount64()));
 
 				#ifndef NO_LOGGING
 				if (hbr.lostFrame)
@@ -811,9 +832,16 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					PublishHbrStatus("");
 				}
 			}
-			else if (mHbrActive)
+			else
 			{
-				ResetHbr();
+				if (mHbrActive)
+				{
+					ResetHbr();
+				}
+				if (proDevice && !mNoChannels)
+				{
+					PublishHbrState(mHbrStatus.OnOther(GetTickCount64()));
+				}
 			}
 
 			if (hbrEligible && hbrAction != hbr_line_decoder::action::pcm)
@@ -1286,7 +1314,22 @@ void magewell_audio_capture_pin::ResetHbr()
 	}
 	mHbrDecoder.Reset();
 	mHbrActive = false;
+	mHbrStatus.RestartSearch();
 	PublishHbrStatus("");
+}
+
+void magewell_audio_capture_pin::PublishHbrState(bool changed)
+{
+	if (!changed)
+	{
+		return;
+	}
+	#ifndef NO_LOGGING
+	constexpr const char* names[] = {"none", "no channels", "unusable", "locked"};
+	LOG_WARNING(mLogData.logger, "[{}] HBR state: {} attempt: {}", mLogData.prefix,
+	            names[static_cast<int>(mHbrStatus.State())], mHbrStatus.Attempt());
+	#endif
+	mFilter->OnHbrStateChanged(mHbrStatus.State(), mHbrStatus.Attempt(), &mAudioSignal);
 }
 
 void magewell_audio_capture_pin::PublishHbrStatus(const std::string& note)

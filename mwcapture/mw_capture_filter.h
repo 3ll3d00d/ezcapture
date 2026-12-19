@@ -94,6 +94,8 @@ public:
 	// Callbacks to update the prop page data
 	void OnVideoSignalLoaded(video_signal* vs) override;
 	void OnAudioSignalLoaded(audio_signal* as) override;
+	// also sends the audio signal, which is not sent otherwise while nothing can be delivered
+	void OnHbrStateChanged(hbr_audio_state state, uint32_t attempt, audio_signal* as);
 	void OnDeviceUpdated() override;
 
 private:

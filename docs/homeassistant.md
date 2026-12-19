@@ -262,7 +262,7 @@ The filter then POSTs this whenever the summary or the filter state changes, and
 
 ```json
 {"filter": "magewell-a3f21c", "name": "Magewell Pro Capture", "state": "running",
- "summary": {"signal": true, "video_mode": "3840x2160p23.976", "dynamic_range": "hdr10", "audio": "truehd", "audio_channels": 8}}
+ "summary": {"signal": true, "video_mode": "3840x2160p23.976", "dynamic_range": "hdr10", "audio": "truehd", "audio_channels": 8, "hbr_state": "none", "hbr_attempt": 0}}
 ```
 
 * It waits 500 ms after a change for any more, so a signal that drops for a moment sends one update, and only the
@@ -293,6 +293,69 @@ template:
 ```
 
 or directly in an automation (`trigger: webhook` with the same `webhook_id`).
+
+## Example: HBR audio through an HDMI matrix
+
+For HBR audio (Dolby MAT from an Apple TV) through an EZCOO matrix, see the README. It needs the webhook, and the
+**Label HBR as PCM** and **Move HBR window** buttons of the matrix's serial bridge. The filter only reports the state, this
+automation presses the buttons. It is untested. The card is on output 2 of the matrix here:
+
+```yaml
+template:
+  - trigger:
+      - trigger: webhook
+        webhook_id: ezcapture-lounge
+        local_only: true
+        allowed_methods: [POST]
+    sensor:
+      - name: Capture HBR state
+        unique_id: ezcapture_hbr_state_push
+        state: "{{ trigger.json.summary.hbr_state | default('none') }}"
+        attributes:
+          attempt: "{{ trigger.json.summary.hbr_attempt | default(0) }}"
+          video_mode: "{{ trigger.json.summary.video_mode or 'none' }}"
+
+automation:
+  - alias: Capture HBR audio
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.capture_hbr_state
+        to: [no_channels, unusable]
+      # HBR can start while the state is already no_channels, which sends no update
+      - trigger: time_pattern
+        seconds: "/15"
+        id: timer
+    conditions:
+      # the card loses samples of this audio at 4K, so no window can work there
+      - condition: template
+        value_template: "{{ (state_attr('sensor.capture_hbr_state', 'video_mode') or '').startswith('1920x1080') }}"
+      - condition: template
+        value_template: >-
+          {{ states('sensor.capture_hbr_state') in (['no_channels'] if trigger.id == 'timer' else ['no_channels', 'unusable']) }}
+    actions:
+      - repeat:
+          # label once, the timer tries again if it did nothing. Move up to 10 times
+          while:
+            - condition: template
+              value_template: >-
+                {{ (repeat.index == 1 and is_state('sensor.capture_hbr_state', 'no_channels'))
+                   or (repeat.index <= 11 and is_state('sensor.capture_hbr_state', 'unusable')) }}
+          sequence:
+            - action: button.press
+              target:
+                entity_id: >-
+                  {{ 'button.hdmi_matrix_output_2_label_hbr_as_pcm' if is_state('sensor.capture_hbr_state', 'no_channels')
+                     else 'button.hdmi_matrix_output_2_move_hbr_window' }}
+            # any update, including the same state with a new attempt number. The timeout covers a lost one
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: sensor.capture_hbr_state
+              timeout: {seconds: 6}
+```
+
+Pressing **Label** when there is no HBR writes nothing, so a source with no audio is harmless.
 
 ## Example: projector modes with JRiver
 
@@ -595,6 +658,18 @@ What most automations need, worked out from the rest of the document.
 | `dynamic_range` | id or null | `sdr`, `hdr10`, `hlg`, `dv`, `lldv`. `null` with no signal. |
 | `audio` | id | `none`, `pcm`, `ac3`, `eac3`, `truehd`, `dts`, `dts_hd`, `unknown` |
 | `audio_channels` | int or null | `null` when `audio` is `none` |
+| `hbr_state` | id | `none`, `no_channels`, `unusable`, `locked`, see below |
+| `hbr_attempt` | int | goes up by one each time a search for HBR audio ends in `unusable` or `locked`, 0 after a stop |
+
+`hbr_state` is for HBR audio labelled as LPCM by an HDMI matrix, mwcapture with a Pro card only. Others report `none` and 0.
+
+* `none`: ordinary audio, no video signal, audio capture off, or nothing decided yet.
+* `no_channels`: there is video but the card has reported no audio channels for 1 second. It is either HBR audio without the
+  labels or no audio at all, the card cannot tell which.
+* `unusable`: the audio is HBR but cannot be decoded, the matrix has to start it again.
+* `locked`: the audio is being decoded.
+
+The last state is kept while a new search runs, so a move from one unusable start to another only changes `hbr_attempt`.
 
 `dynamic_range` rules, first match wins:
 

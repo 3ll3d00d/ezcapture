@@ -181,6 +181,8 @@ void status_snapshot::WriteSummary(web_json::writer& w, const status_summary& su
 	w.key("dynamic_range").value_or_null(summary.dynamicRange);
 	w.key("audio").value(summary.audio);
 	w.key("audio_channels").value(summary.audioChannels);
+	w.key("hbr_state").value(summary.hbrState);
+	w.key("hbr_attempt").value(summary.hbrAttempt);
 	w.end_object();
 }
 
@@ -415,6 +417,20 @@ std::string status_snapshot::AudioCodecId(const std::string& codecName)
 	return "none";
 }
 
+namespace
+{
+	const char* hbr_state_id(hbr_audio_state s)
+	{
+		switch (s)
+		{
+		case hbr_audio_state::NO_CHANNELS: return "no_channels";
+		case hbr_audio_state::UNUSABLE: return "unusable";
+		case hbr_audio_state::LOCKED: return "locked";
+		default: return "none";
+		}
+	}
+}
+
 status_summary status_snapshot::Summarise(const video_input_status& vin, const video_output_status& vout,
                                           const hdr_status& hdr, const dv_status& dv, const audio_input_status& ain,
                                           const audio_output_status& aout)
@@ -448,7 +464,13 @@ status_summary status_snapshot::Summarise(const video_input_status& vin, const v
 			s.dynamicRange = "sdr";
 		}
 	}
-	s.audio = ain.audioInStatus ? AudioCodecId(aout.audioOutCodec) : "none";
+	// without a video signal there is no audio to fix
+	if (s.signal) s.hbrState = hbr_state_id(ain.hbrState);
+	s.hbrAttempt = ain.hbrAttempt;
+	// the card can report a bit depth, and so audio, without any channels
+	s.audio = ain.audioInStatus && ain.hbrState != hbr_audio_state::NO_CHANNELS
+		          ? AudioCodecId(aout.audioOutCodec)
+		          : "none";
 	if (s.audio != "none" && aout.audioOutChannelCount > 0)
 	{
 		s.audioChannels = aout.audioOutChannelCount;

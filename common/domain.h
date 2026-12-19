@@ -510,6 +510,15 @@ inline boolean hdrMetaExists(const hdr_meta* hdrOut)
 		hdrOut->maxFALL != 0;
 }
 
+// HDMI HBR audio sent as line code by an HDMI matrix, see docs/hbr-over-lpcm-plan.md
+enum class hbr_audio_state : uint8_t
+{
+	NONE, // ordinary audio, no signal or not decided yet
+	NO_CHANNELS, // the card reports no audio channels: unlabelled HBR or no audio at all
+	UNUSABLE, // line code that cannot be decoded
+	LOCKED // line code that is being decoded
+};
+
 struct audio_input_status
 {
 	bool audioInStatus;
@@ -519,6 +528,9 @@ struct audio_input_status
 	unsigned short audioInChannelPairs;
 	unsigned char audioInChannelMap;
 	unsigned char audioInLfeLevel;
+	hbr_audio_state hbrState{hbr_audio_state::NONE};
+	// goes up by one each time a search ends in UNUSABLE or LOCKED
+	uint32_t hbrAttempt{0};
 };
 
 struct audio_output_status

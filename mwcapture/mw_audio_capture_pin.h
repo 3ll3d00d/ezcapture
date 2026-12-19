@@ -25,6 +25,7 @@
 #include "audio_capture_pin.h"
 #include "iec61937_parser.h"
 #include "hbr_line_decoder.h"
+#include "hbr_status_tracker.h"
 
 /**
  * An audio stream flowing from the capture device to an output pin.
@@ -118,6 +119,9 @@ protected:
 	// false until the first eligible frame after a reset of the decoder
 	bool mHbrActive{false};
 	std::string mHbrStatusNote;
+	hbr_status_tracker mHbrStatus;
+	// what the card reports, LoadSignal can replace wChannelValid
+	bool mNoChannels{false};
 	std::unique_ptr<audio_capture> mAudioCapture;
 	captured_frame mCapturedFrame{};
 
@@ -144,6 +148,8 @@ protected:
 	bool OnBitstreamParsed(HRESULT res, audio_format* newAudioFormat);
 	void ResetHbr();
 	void PublishHbrStatus(const std::string& note);
+	// sends the state for automations, call with what an mHbrStatus function returned
+	void PublishHbrState(bool changed);
 	bool ProposeBuffers(ALLOCATOR_PROPERTIES* pProperties) override;
 	void DoThreadDestroy() override;
 };

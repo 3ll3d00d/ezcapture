@@ -692,6 +692,13 @@ void magewell_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 	}
 }
 
+void magewell_capture_filter::OnHbrStateChanged(hbr_audio_state state, uint32_t attempt, audio_signal* as)
+{
+	mAudioInputStatus.hbrState = state;
+	mAudioInputStatus.hbrAttempt = attempt;
+	OnAudioSignalLoaded(as);
+}
+
 void magewell_capture_filter::OnDeviceUpdated()
 {
 	auto oldDesc = mDeviceStatus.deviceDesc;

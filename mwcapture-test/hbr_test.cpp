@@ -22,6 +22,7 @@
 #include "gtest/gtest.h"
 #include "../mwcapture/iec61937_parser.h"
 #include "../mwcapture/hbr_line_decoder.h"
+#include "../mwcapture/hbr_status_tracker.h"
 
 // All data here is generated, recordings are not committed as they contain film audio.
 
@@ -798,4 +799,162 @@ TEST(HbrLineDecoder, DecodeWordMatchesThePlanFormula)
 			ASSERT_EQ(hbr_line_decoder::DecodeWord(r, s), word) << "slot " << s;
 		}
 	}
+}
+
+namespace
+{
+	using decoder_action = hbr_line_decoder::action;
+
+	// feeds n frames, 1 ms apart, with the same outcome and returns how many of them changed the state
+	struct tracker_fixture
+	{
+		hbr_status_tracker tracker;
+		uint64_t now{5000};
+
+		int Frames(int n, decoder_action act, hbr_line_decoder::state s = {}, bool lostFirst = false)
+		{
+			int changes = 0;
+			for (int i = 0; i < n; ++i)
+			{
+				changes += tracker.OnDecoded({.act = act, .lostFrame = lostFirst && i == 0}, s, ++now);
+			}
+			return changes;
+		}
+
+		int Locked(int n, int slot, bool lostFirst = false)
+		{
+			const auto usable = hbr_line_decoder::IsUsable(slot);
+			return Frames(n, usable ? decoder_action::bitstream : decoder_action::silent,
+			              {.locked = true, .slot = slot, .usable = usable, .lineCode = true}, lostFirst);
+		}
+
+		int Searching(int n, bool lostFirst = false)
+		{
+			return Frames(n, decoder_action::silent, {.lineCode = true}, lostFirst);
+		}
+
+		int NoChannels(int ms)
+		{
+			int changes = 0;
+			for (int i = 0; i < ms; ++i) changes += tracker.OnNoChannels(++now);
+			return changes;
+		}
+
+		int Other(int ms)
+		{
+			int changes = 0;
+			for (int i = 0; i < ms; ++i) changes += tracker.OnOther(++now);
+			return changes;
+		}
+
+		void Expect(hbr_audio_state state, uint32_t attempt) const
+		{
+			EXPECT_EQ(tracker.State(), state);
+			EXPECT_EQ(tracker.Attempt(), attempt);
+		}
+	};
+}
+
+TEST(HbrStatusTracker, NoChannelsMustLastASecond)
+{
+	tracker_fixture f;
+	EXPECT_EQ(f.NoChannels(900), 0);
+	EXPECT_EQ(f.Other(10), 0);
+	EXPECT_EQ(f.NoChannels(1000), 0);
+	EXPECT_EQ(f.NoChannels(1), 1);
+	f.Expect(hbr_audio_state::NO_CHANNELS, 0);
+	EXPECT_EQ(f.NoChannels(5000), 0);
+	EXPECT_EQ(f.Other(1001), 1);
+	f.Expect(hbr_audio_state::NONE, 0);
+}
+
+// what an automation sees: no_channels, a label, an unusable window, a move and a lock, with no none in between
+TEST(HbrStatusTracker, LabelAndMoveNeverPassThroughNone)
+{
+	tracker_fixture f;
+	f.NoChannels(1500);
+	// the labels are written one at a time, so the card can briefly report ordinary audio
+	EXPECT_EQ(f.Other(300), 0);
+	f.tracker.RestartSearch();
+	EXPECT_EQ(f.Frames(50, decoder_action::hold), 0);
+	f.Expect(hbr_audio_state::NO_CHANNELS, 0);
+	EXPECT_EQ(f.Locked(100, 18), 1);
+	f.Expect(hbr_audio_state::UNUSABLE, 1);
+
+	EXPECT_EQ(f.NoChannels(400), 0);
+	f.tracker.RestartSearch();
+	EXPECT_EQ(f.Frames(50, decoder_action::hold), 0);
+	f.Expect(hbr_audio_state::UNUSABLE, 1);
+	EXPECT_EQ(f.Locked(100, 9), 1);
+	f.Expect(hbr_audio_state::LOCKED, 2);
+}
+
+TEST(HbrStatusTracker, SameWindowAfterAMoveIsANewAttempt)
+{
+	tracker_fixture f;
+	f.Locked(10, 18);
+	f.tracker.RestartSearch();
+	EXPECT_EQ(f.Locked(10, 18), 1);
+	f.Expect(hbr_audio_state::UNUSABLE, 2);
+	// headers missed without a lost frame
+	EXPECT_EQ(f.Searching(60), 0);
+	EXPECT_EQ(f.Locked(10, 18), 1);
+	f.Expect(hbr_audio_state::UNUSABLE, 3);
+}
+
+TEST(HbrStatusTracker, LostFrameIsOnlyAnAttemptIfTheWindowMoved)
+{
+	tracker_fixture f;
+	EXPECT_EQ(f.Locked(10, 9), 1);
+	EXPECT_EQ(f.Searching(60, true), 0);
+	EXPECT_EQ(f.Locked(10, 9), 0);
+	f.Expect(hbr_audio_state::LOCKED, 1);
+	EXPECT_EQ(f.Searching(60, true), 0);
+	EXPECT_EQ(f.Locked(10, 5), 1);
+	f.Expect(hbr_audio_state::LOCKED, 2);
+}
+
+TEST(HbrStatusTracker, NoLockIsUnusableOnceAndALaterLockIsNew)
+{
+	tracker_fixture f;
+	EXPECT_EQ(f.Frames(199, decoder_action::hold), 0);
+	EXPECT_EQ(f.Searching(1), 1);
+	f.Expect(hbr_audio_state::UNUSABLE, 1);
+	EXPECT_EQ(f.Searching(5000), 0);
+	EXPECT_EQ(f.Searching(500, true), 0);
+	EXPECT_EQ(f.Locked(10, 9), 1);
+	f.Expect(hbr_audio_state::LOCKED, 2);
+}
+
+TEST(HbrStatusTracker, PcmIsNoneAndResetClearsTheAttempt)
+{
+	tracker_fixture f;
+	EXPECT_EQ(f.Frames(3000, decoder_action::pcm, {}), 0);
+	f.Expect(hbr_audio_state::NONE, 0);
+	f.Locked(10, 18);
+	EXPECT_EQ(f.Frames(1001, decoder_action::pcm, {}), 1);
+	f.Expect(hbr_audio_state::NONE, 1);
+	EXPECT_TRUE(f.tracker.Reset());
+	EXPECT_FALSE(f.tracker.Reset());
+	f.Expect(hbr_audio_state::NONE, 0);
+}
+
+// the real decoder: an unusable window that moves with no change of signal is found again and reported
+TEST(HbrStatusTracker, MoveWithTheRealDecoder)
+{
+	const auto words = MatWords(260, 23);
+	const hbr_encoder enc(words, false, 24);
+	hbr_line_decoder dec;
+	hbr_status_tracker tracker;
+	std::vector<uint32_t> frame(frameWords);
+	std::vector<std::pair<hbr_audio_state, uint32_t>> seen;
+	for (uint32_t i = 0; i < 250; ++i)
+	{
+		enc.Frame(1 + i * hbr_line_decoder::samples_per_frame, i >= 100 ? 9 : 18, false, frame.data());
+		const auto r = dec.Process(frame.data(), i % 32, 1000000 + i * 10000);
+		if (tracker.OnDecoded(r, dec.State(), i)) seen.emplace_back(tracker.State(), tracker.Attempt());
+	}
+	ASSERT_EQ(seen.size(), 2u);
+	EXPECT_EQ(seen[0], std::pair(hbr_audio_state::UNUSABLE, 1u));
+	EXPECT_EQ(seen[1], std::pair(hbr_audio_state::LOCKED, 2u));
 }

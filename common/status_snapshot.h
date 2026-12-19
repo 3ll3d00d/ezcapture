@@ -52,6 +52,10 @@ struct status_summary
 	// none, pcm, ac3, eac3, truehd, dts, dts_hd, unknown
 	std::string audio{"none"};
 	std::optional<int> audioChannels;
+	// none, no_channels, unusable, locked
+	std::string hbrState{"none"};
+	// changes with every attempt, so a second unusable window in a row is still a change
+	uint32_t hbrAttempt{0};
 
 	bool operator==(const status_summary&) const = default;
 };

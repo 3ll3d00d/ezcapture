@@ -304,7 +304,7 @@ TEST(StatusSnapshot, EmptyDocumentHasNullsNotSentinels)
 	const auto json = snap.ToJson("magewell-abc", "Magewell", &version);
 	EXPECT_EQ(version, 0u);
 	EXPECT_TRUE(has(json, R"("filter":{"id":"magewell-abc","name":"Magewell","state":"stopped"})")) << json;
-	EXPECT_TRUE(has(json, R"("summary":{"signal":false,"video_mode":null,"dynamic_range":null,"audio":"none","audio_channels":null})")) << json;
+	EXPECT_TRUE(has(json, R"("summary":{"signal":false,"video_mode":null,"dynamic_range":null,"audio":"none","audio_channels":null,"hbr_state":"none","hbr_attempt":0})")) << json;
 	EXPECT_TRUE(has(json, R"("width":null)")) << json;
 	EXPECT_TRUE(has(json, R"("fan_rpm":null)")) << json;
 	EXPECT_TRUE(has(json, R"("primaries":null)")) << json;
@@ -990,7 +990,7 @@ namespace
 TEST(WebNotifier, Payload)
 {
 	EXPECT_EQ(web_notifier::Payload("magewell-abc", "Magewell", event_for("3840x2160p23.976", "hdr10")),
-	          R"({"filter":"magewell-abc","name":"Magewell","state":"running","summary":{"signal":true,"video_mode":"3840x2160p23.976","dynamic_range":"hdr10","audio":"pcm","audio_channels":2}})");
+	          R"({"filter":"magewell-abc","name":"Magewell","state":"running","summary":{"signal":true,"video_mode":"3840x2160p23.976","dynamic_range":"hdr10","audio":"pcm","audio_channels":2,"hbr_state":"none","hbr_attempt":0}})");
 }
 
 TEST(WebNotifier, RejectsBadUrls)
@@ -1057,6 +1057,48 @@ TEST(WebNotifier, DestructionAbortsASendInProgress)
 	n.reset();
 	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
 	EXPECT_LT(ms.count(), 500);
+}
+
+TEST(WebNotifier, SecondUnusableHbrAttemptIsSentAndARepeatIsNot)
+{
+	webhook_receiver receiver{19494};
+	web_notifier n{"id", "name", std::chrono::milliseconds{10}};
+	ASSERT_EQ(n.Start("http://127.0.0.1:19494/x"), "");
+	status_snapshot snap;
+	signal_fixture f;
+	f.ain.hbrState = hbr_audio_state::UNUSABLE;
+	f.ain.hbrAttempt = 1;
+	snap.Reload(&f.vin);
+	snap.Reload(&f.ain);
+	snap.SetSummaryListener([&](const status_summary& s, filter_run_state st) { n.Notify({s, st}); });
+	ASSERT_TRUE(eventually([&] { return receiver.Requests().size() == 1 && n.Status() == "Last sent, answered 200"; }));
+	EXPECT_TRUE(has(receiver.Requests()[0], R"("hbr_state":"unusable","hbr_attempt":1)"));
+
+	snap.Reload(&f.ain);
+	Sleep(200);
+	EXPECT_EQ(receiver.Requests().size(), 1u);
+
+	f.ain.hbrAttempt = 2;
+	snap.Reload(&f.ain);
+	ASSERT_TRUE(eventually([&] { return receiver.Requests().size() == 2; }));
+	EXPECT_TRUE(has(receiver.Requests()[1], R"("hbr_state":"unusable","hbr_attempt":2)"));
+	snap.SetSummaryListener(nullptr);
+}
+
+TEST(StatusSnapshot, HbrStateInSummary)
+{
+	signal_fixture f;
+	EXPECT_EQ(f.summary().hbrState, "none");
+	f.ain.hbrState = hbr_audio_state::LOCKED;
+	EXPECT_EQ(f.summary().hbrState, "locked");
+	f.ain.hbrState = hbr_audio_state::UNUSABLE;
+	EXPECT_EQ(f.summary().hbrState, "unusable");
+	EXPECT_EQ(f.summary().audio, "pcm");
+	f.ain.hbrState = hbr_audio_state::NO_CHANNELS;
+	EXPECT_EQ(f.summary().hbrState, "no_channels");
+	EXPECT_EQ(f.summary().audio, "none");
+	f.vin.validSignal = false;
+	EXPECT_EQ(f.summary().hbrState, "none");
 }
 
 TEST(StatusSnapshot, SummaryListenerSeesOnlyChanges)
