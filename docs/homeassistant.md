@@ -298,7 +298,8 @@ or directly in an automation (`trigger: webhook` with the same `webhook_id`).
 
 For HBR audio (Dolby MAT from an Apple TV) through an EZCOO matrix, see the README. It needs the webhook, and the
 **Label HBR as PCM** and **Move HBR window** buttons of the matrix's serial bridge. The filter only reports the state, this
-automation presses the buttons. It is untested. The card is on output 2 of the matrix here:
+automation presses the buttons. They are disabled by default, so enable the two for the card's output on the matrix's device
+page first. It is untested, see [the test](hbr-over-lpcm-plan.md#test). The card is on output 2 of the matrix here:
 
 ```yaml
 template:
