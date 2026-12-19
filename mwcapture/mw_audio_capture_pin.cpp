@@ -971,6 +971,15 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					            mLogData.prefix, static_cast<unsigned long>(hr));
 					#endif
 
+					if (newAudioFormat.matSamples > 0 && newAudioFormat.outputChannelCount > 8)
+					{
+						#ifndef NO_LOGGING
+						LOG_WARNING(mLogData.logger, "[{}] {} channels refused, using 7.1 instead", mLogData.prefix,
+						            newAudioFormat.outputChannelCount);
+						#endif
+						mRefusedLayout = mMatDecoder.Layout();
+						continue;
+					}
 					PublishStatusNote(std::format("Rejected: {}", codecNames[newAudioFormat.codec]));
 					BACKOFF;
 					continue;
@@ -1035,7 +1044,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	{
 		ResizeMetrics(static_cast<double>(mAudioFormat.fs) / mAudioFormat.matSamples);
 		samplesCaptured = mAudioFormat.matSamples;
-		bytesCaptured = mat_pcm_decoder::output_bytes;
+		bytesCaptured = mMatDecoder.OutputBytes();
 		if (bytesCaptured > sampleSize)
 		{
 			#ifndef NO_LOGGING
@@ -1161,7 +1170,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 							bytesCaptured++;
 							if (outIdx < sampleSize)
 							{
-								pmsData[outIdx] = mFrameBuffer[inByteStartIdxL + k];
+								pmsData[outIdx] = mFrameBuffer[inByteStartIdxL + pcmSourceByte(k, mAudioFormat.bitDepthInBytes)];
 							}
 							else
 							{
@@ -1179,7 +1188,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 							bytesCaptured++;
 							if (outIdx < sampleSize)
 							{
-								pmsData[outIdx] = mFrameBuffer[inByteStartIdxR + k];
+								pmsData[outIdx] = mFrameBuffer[inByteStartIdxR + pcmSourceByte(k, mAudioFormat.bitDepthInBytes)];
 							}
 							else
 							{
@@ -1343,6 +1352,14 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 		// positions from before something else was played
 		mMatDecoder.Reset();
 	}
+	const auto wantedLayout = mFilter->SpeakerLayout();
+	if (wantedLayout != mRefusedLayout)
+	{
+		mRefusedLayout = SPEAKERS_7_1;
+	}
+	const auto& layout = *findSpeakerLayout(wantedLayout == mRefusedLayout ? SPEAKERS_7_1 : wantedLayout);
+	mMatDecoder.SetLayout(layout.id);
+	mMatDecoder.SetTestTones(mFilter->SpeakerTest());
 	if (!mMatDecoder.Decode(mParser.Payload(), mParser.PayloadSize()))
 	{
 		mMatFailures++;
@@ -1367,10 +1384,10 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 	}
 	mMatFailures = 0;
 	#ifndef NO_LOGGING
-	if (mAudioFormat.matSamples == 0)
+	if (mAudioFormat.matSamples == 0 || mAudioFormat.outputChannelCount != layout.channelCount)
 	{
-		LOG_INFO(mLogData.logger, "[{}] Decoding Dolby MAT, {} bed channels and {} objects, to 7.1 PCM", mLogData.prefix,
-		         mMatDecoder.BedChannels(), mMatDecoder.Objects() - mMatDecoder.BedChannels());
+		LOG_INFO(mLogData.logger, "[{}] Decoding Dolby MAT, {} bed channels and {} objects, to {} PCM", mLogData.prefix,
+		         mMatDecoder.BedChannels(), mMatDecoder.Objects() - mMatDecoder.BedChannels(), layout.name);
 	}
 	#endif
 	newAudioFormat->codec = PCM;
@@ -1380,10 +1397,10 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 	newAudioFormat->sampleInterval = static_cast<double>(dshowTicksPerSecond) / newAudioFormat->fs;
 	newAudioFormat->bitDepth = 24;
 	newAudioFormat->bitDepthInBytes = 3;
-	newAudioFormat->inputChannelCount = mat_pcm_decoder::output_channels;
-	newAudioFormat->outputChannelCount = mat_pcm_decoder::output_channels;
-	newAudioFormat->channelMask = KSAUDIO_SPEAKER_7POINT1_SURROUND;
-	newAudioFormat->channelLayout = "FL FR FC LFE BL BR SL SR";
+	newAudioFormat->inputChannelCount = 8;
+	newAudioFormat->outputChannelCount = layout.channelCount;
+	newAudioFormat->channelMask = layout.channelMask;
+	newAudioFormat->channelLayout = layout.channels;
 	newAudioFormat->channelOffsets.fill(0);
 	newAudioFormat->lfeChannelIndex = 3;
 	newAudioFormat->lfeLevelAdjustment = unity;

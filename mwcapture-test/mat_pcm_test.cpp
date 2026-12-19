@@ -14,6 +14,7 @@
  */
 #define NOMINMAX // quill does not compile without this
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -188,7 +189,7 @@ namespace
 	// in 16 bit units
 	double Sample(const mat_pcm_decoder& d, int i, int channel)
 	{
-		const auto* p = d.Output() + (i * mat_pcm_decoder::output_channels + channel) * 3;
+		const auto* p = d.Output() + (i * d.OutputChannels() + channel) * 3;
 		return static_cast<int32_t>(p[2] << 8 | p[1] << 16 | static_cast<uint32_t>(p[0]) << 24) / 65536.0;
 	}
 
@@ -220,7 +221,7 @@ TEST(MatPcmDecoder, BedChannelsGoToTheirSpeakers)
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
 		EXPECT_EQ(d->BedChannels(), 12);
 		EXPECT_EQ(d->Objects(), 13);
-		for (auto o = 0; o < mat_pcm_decoder::output_channels; ++o)
+		for (auto o = 0; o < d->OutputChannels(); ++o)
 		{
 			for (const auto i : {10, half - 1, half, 2 * half - 1})
 			{
@@ -254,7 +255,7 @@ TEST(MatPcmDecoder, ObjectsGoToTheirPlace)
 		const auto m = Metadata({{31, 31, 0}, c.o}, 0, 0);
 		const auto b = Burst(m, m, Level(2, 13, 8000));
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
-		for (auto o = 0; o < mat_pcm_decoder::output_channels; ++o)
+		for (auto o = 0; o < d->OutputChannels(); ++o)
 		{
 			auto expected = 0.0;
 			for (const auto& [output, gain] : c.outputs) if (output == o) expected = gain * 8000;
@@ -288,6 +289,138 @@ TEST(MatPcmDecoder, MovesSmoothlyFromTheRightSample)
 	{
 		ASSERT_LT(std::abs(Sample(*d, i, FL) - Sample(*d, i - 1, FL)), 17) << i;
 	}
+}
+
+TEST(MatPcmDecoder, HeightsGoToTheirSpeakers)
+{
+	// the outputs of 7.1.4 in order, 5.1.4 has no SL and SR so its heights are 2 earlier
+	constexpr auto TFL = 8, TFR = 9, TBL = 10, TBR = 11;
+	constexpr auto half_power = 0.70710678;
+	const struct
+	{
+		obj o;
+		std::vector<std::pair<int, double>> outputs;
+	} cases[]{
+		{{0, 0, 0}, {{FL, 1.0}}},
+		{{31, 0, 0}, {{FC, 1.0}}},
+		{{0, 31, 0}, {{SL, 1.0}}},
+		{{62, 62, 0}, {{BR, 1.0}}},
+		{{0, 0, 15}, {{TFL, 1.0}}},
+		{{62, 0, 15}, {{TFR, 1.0}}},
+		{{0, 62, 15}, {{TBL, 1.0}}},
+		{{62, 62, 15}, {{TBR, 1.0}}},
+		{{31, 31, 15}, {{TFL, 0.5}, {TFR, 0.5}, {TBL, 0.5}, {TBR, 0.5}}},
+		{{0, 31, 15}, {{TFL, half_power}, {TBL, half_power}}},
+	};
+	for (const auto layout : {SPEAKERS_7_1_4, SPEAKERS_5_1_4})
+	{
+		for (const auto& c : cases)
+		{
+			const auto d = std::make_unique<mat_pcm_decoder>();
+			d->SetLayout(layout);
+			const auto m = Metadata({c.o}, 0, 0);
+			const auto b = Burst(m, m, Level(1, 12, 8000));
+			ASSERT_TRUE(d->Decode(b.data(), b.size()));
+			ASSERT_EQ(d->OutputChannels(), layout == SPEAKERS_7_1_4 ? 12 : 10);
+			ASSERT_EQ(d->OutputBytes(), 960 * d->OutputChannels() * 3);
+			for (auto o = 0; o < d->OutputChannels(); ++o)
+			{
+				auto expected = 0.0;
+				for (auto [output, gain] : c.outputs)
+				{
+					// SL and SR become BL and BR
+					if (layout == SPEAKERS_5_1_4) output = output >= SL ? output - 2 : output;
+					if (output == o) expected = gain * 8000;
+				}
+				EXPECT_NEAR(Sample(*d, 500, o), expected, 0.5) << layout << ": " << c.o.x << "," << c.o.y << "," << c.o.z << " " << o;
+			}
+		}
+	}
+}
+
+TEST(MatPcmDecoder, KeepsThePowerOfAnObjectWhereverItIs)
+{
+	for (const auto layout : {SPEAKERS_7_1_4, SPEAKERS_5_1_4})
+	{
+		for (const auto& o : std::vector<obj>{{10, 5, 3}, {31, 20, 7}, {50, 40, 12}, {20, 31, 15}, {5, 62, 9}})
+		{
+			const auto d = std::make_unique<mat_pcm_decoder>();
+			d->SetLayout(layout);
+			const auto m = Metadata({o}, 0, 0);
+			const auto b = Burst(m, m, Level(1, 12, 8000));
+			ASSERT_TRUE(d->Decode(b.data(), b.size()));
+			auto power = 0.0;
+			for (auto c = 0; c < d->OutputChannels(); ++c) power += std::pow(Sample(*d, 500, c), 2);
+			EXPECT_NEAR(std::sqrt(power), 8000, 2) << layout << " " << o.x << "," << o.y << "," << o.z;
+		}
+	}
+}
+
+TEST(MatPcmDecoder, BedHeightsGoToTheirSpeakers)
+{
+	const auto m = Metadata({{31, 0, 0}}, 0, 0);
+	for (auto c = 0; c < 4; ++c)
+	{
+		const auto d = std::make_unique<mat_pcm_decoder>();
+		d->SetLayout(SPEAKERS_7_1_4);
+		const auto b = Burst(m, m, Level(1, 8 + c, 8000));
+		ASSERT_TRUE(d->Decode(b.data(), b.size()));
+		for (auto o = 0; o < 12; ++o) EXPECT_NEAR(Sample(*d, 100, o), o == 8 + c ? 8000 : 0, 0.5) << c << " " << o;
+	}
+}
+
+TEST(MatPcmDecoder, TestTonesVisitEachChannelInTurn)
+{
+	const auto m = Metadata({{31, 0, 0}}, 0, 0);
+	const auto b = Burst(m, m, Level(1, 12, 8000));
+	for (const auto& layout : speakerLayouts)
+	{
+		const auto d = std::make_unique<mat_pcm_decoder>();
+		d->SetLayout(layout.id);
+		d->SetTestTones(true);
+		// 50 bursts a second, then round again
+		for (auto second = 0; second <= layout.channelCount; ++second)
+		{
+			std::vector<double> peak(layout.channelCount);
+			for (auto n = 0; n < 50; ++n)
+			{
+				ASSERT_TRUE(d->Decode(b.data(), b.size()));
+				for (auto i = 0; i < 2 * half; ++i)
+				{
+					for (auto c = 0; c < layout.channelCount; ++c) peak[c] = std::max(peak[c], std::abs(Sample(*d, i, c)));
+				}
+			}
+			for (auto c = 0; c < layout.channelCount; ++c)
+			{
+				EXPECT_NEAR(peak[c], c == second % layout.channelCount ? 3277 : 0, 10) << layout.name << " " << second << " " << c;
+			}
+		}
+		d->SetTestTones(false);
+		ASSERT_TRUE(d->Decode(b.data(), b.size()));
+		EXPECT_NEAR(Sample(*d, 500, FC), 8000, 0.5);
+	}
+}
+
+TEST(SpeakerLayouts, MasksMatchTheChannelCounts)
+{
+	for (const auto& l : speakerLayouts)
+	{
+		EXPECT_EQ(std::popcount(l.channelMask), l.channelCount) << l.name;
+		EXPECT_EQ(findSpeakerLayout(l.id), &l);
+	}
+	EXPECT_EQ(findSpeakerLayout(0), nullptr);
+	EXPECT_EQ(findSpeakerLayout(512), nullptr);
+}
+
+TEST(PcmSourceByte, SwapsAllBut16Bit)
+{
+	EXPECT_EQ(pcmSourceByte(0, 2), 0);
+	EXPECT_EQ(pcmSourceByte(1, 2), 1);
+	EXPECT_EQ(pcmSourceByte(0, 3), 2);
+	EXPECT_EQ(pcmSourceByte(1, 3), 1);
+	EXPECT_EQ(pcmSourceByte(2, 3), 0);
+	EXPECT_EQ(pcmSourceByte(0, 4), 3);
+	EXPECT_EQ(pcmSourceByte(3, 4), 0);
 }
 
 TEST(MatPcmDecoder, KeepsThePlaceWithNoMetadataInTheFirstHalf)

@@ -48,6 +48,7 @@ inline constexpr auto highThreadPriorityEnabledRegKey = L"highThreadPriorityEnab
 inline constexpr auto audioCaptureEnabledRegKey = L"audioCaptureEnabled";
 inline constexpr auto assumeHdrEnabledRegKey = L"assumeHdrEnabled";
 inline constexpr auto assumedPeakNitsRegKey = L"assumedPeakNits";
+inline constexpr auto speakerLayoutRegKey = L"atmosSpeakerLayout";
 inline constexpr auto assumePqEnabledRegKey = L"assumePqEnabled";
 inline constexpr auto webEnabledRegKey = L"webEnabled";
 inline constexpr auto webPortRegKey = L"webPort";
@@ -214,6 +215,32 @@ public:
 	}
 
 	STDMETHODIMP SetAssumedPeakNits(DWORD nits) override;
+
+	STDMETHODIMP GetSpeakerLayout(DWORD* layout) override
+	{
+		CheckPointer(layout, E_POINTER)
+		*layout = mSpeakerLayout;
+		return S_OK;
+	}
+
+	STDMETHODIMP SetSpeakerLayout(DWORD layout) override;
+
+	STDMETHODIMP IsSpeakerTestEnabled(bool* enabled) override
+	{
+		CheckPointer(enabled, E_POINTER)
+		*enabled = mSpeakerTest;
+		return S_OK;
+	}
+
+	STDMETHODIMP SetSpeakerTestEnabled(bool enabled) override
+	{
+		// not stored, it must not still be on the next time something is played
+		mSpeakerTest = enabled;
+		return S_OK;
+	}
+
+	speaker_layout SpeakerLayout() const { return static_cast<speaker_layout>(mSpeakerLayout.load()); }
+	bool SpeakerTest() const { return mSpeakerTest; }
 
 	// the peak to describe HDR with when the signal does not say what it is
 	double AssumedPeakNits() const { return static_cast<double>(mAssumedPeakNits.load()); }
@@ -512,6 +539,8 @@ protected:
 	std::atomic<bool> mAssumePqEnabled{false};
 	// read on the capture thread
 	std::atomic<DWORD> mAssumedPeakNits{defaultAssumedPeakNits};
+	std::atomic<DWORD> mSpeakerLayout{SPEAKERS_7_1};
+	std::atomic<bool> mSpeakerTest{false};
 	metrics_config mMetricsConfig{};
 	std::string mMetricsStatus{"Disabled"};
 	capture_metrics mMetrics{};

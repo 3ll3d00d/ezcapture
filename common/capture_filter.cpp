@@ -258,6 +258,13 @@ capture_filter::capture_filter(LPCTSTR pName, LPUNKNOWN punk, HRESULT* phr, CLSI
 				mAssumedPeakNits = res.GetValue();
 			}
 		}
+		if (auto res = key.TryGetDwordValue(speakerLayoutRegKey))
+		{
+			if (findSpeakerLayout(res.GetValue()) != nullptr)
+			{
+				mSpeakerLayout = res.GetValue();
+			}
+		}
 		if (auto res = key.TryGetDwordValue(metricsEnabledRegKey))
 		{
 			mMetricsConfig.enabled = res.GetValue() == 1;
@@ -308,9 +315,10 @@ capture_filter::capture_filter(LPCTSTR pName, LPUNKNOWN punk, HRESULT* phr, CLSI
 		}
 		#ifndef NO_LOGGING
 		LOG_INFO(mLogData.logger,
-		         "[{}] Loaded properties from registry [hdrProfile:{}, sdrProfile: {}, profileSwitch: {}, rateSwitch: {}, highPriority: {}, audio: {}, assumeLldv: {}, assumePq: {}, assumedPeakNits: {}]",
+		         "[{}] Loaded properties from registry [hdrProfile:{}, sdrProfile: {}, profileSwitch: {}, rateSwitch: {}, highPriority: {}, audio: {}, assumeLldv: {}, assumePq: {}, assumedPeakNits: {}, atmosSpeakers: {}]",
 		         mLogData.prefix, mHdrProfile, mSdrProfile, mHdrProfileSwitchEnabled, mRefreshRateSwitchEnabled,
-		         mHighThreadPriorityEnabled, mAudioCaptureEnabled, mAssumeHdrEnabled.load(), mAssumePqEnabled.load(), mAssumedPeakNits.load());
+		         mHighThreadPriorityEnabled, mAudioCaptureEnabled, mAssumeHdrEnabled.load(), mAssumePqEnabled.load(), mAssumedPeakNits.load(),
+		         mSpeakerLayout.load());
 		#endif
 
 		if (mAudioCaptureEnabled)
@@ -724,6 +732,28 @@ HRESULT capture_filter::SetAssumedPeakNits(DWORD nits)
 			{
 				// applies from the next frame
 				mAssumedPeakNits = nits;
+				return S_OK;
+			}
+		}
+	}
+	return E_FAIL;
+}
+
+HRESULT capture_filter::SetSpeakerLayout(DWORD layout)
+{
+	if (findSpeakerLayout(layout) == nullptr)
+	{
+		return E_INVALIDARG;
+	}
+	std::lock_guard lock{mSettingsLock};
+	if (winreg::RegKey key{HKEY_CURRENT_USER, mRegKeyBase})
+	{
+		if (const auto res = key.TrySetDwordValue(speakerLayoutRegKey, layout))
+		{
+			if (res)
+			{
+				// applies from the next burst
+				mSpeakerLayout = layout;
 				return S_OK;
 			}
 		}

@@ -423,6 +423,47 @@ struct hdr_meta
 };
 
 // the peak brightness assumed for HDR that arrives without saying what it is
+// the speakers that Atmos objects are placed between, the value is the name without the dots
+enum speaker_layout : DWORD
+{
+	SPEAKERS_7_1 = 71,
+	SPEAKERS_5_1_4 = 514,
+	SPEAKERS_7_1_4 = 714
+};
+
+struct speaker_layout_def
+{
+	speaker_layout id;
+	const char* name;
+	const char* channels;
+	DWORD channelMask;
+	WORD channelCount;
+};
+
+inline constexpr speaker_layout_def speakerLayouts[]{
+	{SPEAKERS_7_1, "7.1", "FL FR FC LFE BL BR SL SR", 0x63F, 8},
+	// the order of the bits in the mask: front, back, side (7.1.4 only), top front, top back
+	{SPEAKERS_5_1_4, "5.1.4", "5.1.4", 0x2D03F, 10},
+	{SPEAKERS_7_1_4, "7.1.4", "7.1.4", 0x2D63F, 12},
+};
+
+// nullptr if there is no such layout
+inline const speaker_layout_def* findSpeakerLayout(DWORD id)
+{
+	for (const auto& l : speakerLayouts)
+	{
+		if (l.id == id) return &l;
+	}
+	return nullptr;
+}
+
+// Where byte k of a PCM sample comes from in the little endian sample the card provides. The media types for 24 and 32 bit
+// PCM are big endian, the one for 16 bit is little endian.
+constexpr int pcmSourceByte(int k, int bytesPerSample)
+{
+	return bytesPerSample > 2 ? bytesPerSample - 1 - k : k;
+}
+
 inline constexpr DWORD defaultAssumedPeakNits = 1000;
 inline constexpr DWORD minAssumedPeakNits = 100;
 inline constexpr DWORD maxAssumedPeakNits = 10000;
@@ -747,7 +788,7 @@ struct audio_format
 	std::array<int, 8> channelOffsets{
 		0, 0, not_present, not_present, not_present, not_present, not_present, not_present
 	};
-	WORD channelMask{0};
+	DWORD channelMask{0};
 	std::string channelLayout;
 	int lfeChannelIndex{not_present};
 	double lfeLevelAdjustment{1.0};

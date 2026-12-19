@@ -23,8 +23,15 @@
 #include <optional>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h> // domain.h needs the Windows types
+#include "domain.h"
+
 /*
- * Turns the Dolby MAT an Apple TV sends for Atmos, which holds PCM and object metadata rather than TrueHD, into 7.1 PCM.
+ * Turns the Dolby MAT an Apple TV sends for Atmos, which holds PCM and object metadata rather than TrueHD, into
+ * 7.1, 5.1.4 or 7.1.4 PCM.
  * See "MAT with PCM" in docs/hbr-over-lpcm-plan.md for the layout, which was worked out from recordings.
  *
  * The metadata readers follow the oamd and truehd crates (https://github.com/harletty, Apache License 2.0, see
@@ -365,9 +372,9 @@ class mat_pcm_decoder
 {
 public:
 	static constexpr int sample_rate = 48000;
-	static constexpr int output_channels = 8; // FL FR FC LFE BL BR SL SR
+	static constexpr int max_output_channels = 12; // FL FR FC LFE BL BR SL SR TFL TFR TBL TBR, 5.1.4 leaves out SL SR
 	static constexpr int output_samples = 2 * mat_pcm::half_samples;
-	static constexpr int output_bytes = output_samples * output_channels * 3;
+	static constexpr int bytes_per_sample = 3;
 
 	/**
 	 * Decodes one burst.
@@ -392,10 +399,30 @@ public:
 			{
 				return false;
 			}
-			Render(half * mat_pcm::half_samples);
+			Render();
+			if (mTones)
+			{
+				RenderTones();
+			}
+			WriteOutput(half * mat_pcm::half_samples);
 			pos = mBlocks.back().data + mBlocks.back().bytes - payload;
 		}
 		return true;
+	}
+
+	// forgets the positions if it is different, they come again within a burst
+	void SetLayout(speaker_layout layout)
+	{
+		if (layout == mLayout) return;
+		mLayout = layout;
+		Reset();
+	}
+
+	// play a tone from each output channel in turn instead of the audio
+	void SetTestTones(bool enabled)
+	{
+		if (enabled && !mTones) mToneSample = 0;
+		mTones = enabled;
 	}
 
 	// forget the positions and everything that carries over from one burst to the next
@@ -411,13 +438,16 @@ public:
 
 	// interleaved 24 bit big endian samples, which is what MEDIASUBTYPE_PCM_IN24 means
 	const uint8_t* Output() const { return mOutput.data(); }
+	speaker_layout Layout() const { return mLayout; }
+	int OutputChannels() const { return findSpeakerLayout(mLayout)->channelCount; }
+	int OutputBytes() const { return output_samples * OutputChannels() * bytes_per_sample; }
 	int Objects() const { return static_cast<int>(mBlocks.size()); }
 	int BedChannels() const { return static_cast<int>(mBed.size()); }
 
 private:
-	enum output : uint8_t { FL, FR, FC, SUB, BL, BR, SL, SR };
+	enum output : uint8_t { FL, FR, FC, SUB, BL, BR, SL, SR, TFL, TFR, TBL, TBR };
 
-	using gains = std::array<float, output_channels>;
+	using gains = std::array<float, max_output_channels>;
 
 	// 83 41, 4 bits of type, 12 bits of size, 2 bytes the size includes, then the samples and 1 more byte
 	static constexpr int block_header = 6;
@@ -501,10 +531,14 @@ private:
 		return 0;
 	}
 
-	static gains SpeakerGains(uint8_t speaker)
+	gains SpeakerGains(uint8_t speaker) const
 	{
 		using namespace mat_pcm;
-		constexpr auto fold = 0.70794578f; // -3 dB, for the speakers that 7.1 does not have
+		constexpr auto fold = 0.70794578f; // -3 dB, for the speakers that the layout does not have
+		const auto heights = mLayout != SPEAKERS_7_1;
+		const auto sides = mLayout != SPEAKERS_5_1_4;
+		const auto left = sides ? SL : BL;
+		const auto right = sides ? SR : BR;
 		gains g{};
 		switch (speaker)
 		{
@@ -517,37 +551,42 @@ private:
 		case LFE:
 		case LFE2: g[SUB] = 1.0f;
 			break;
-		case LSS: g[SL] = 1.0f;
+		case LSS: g[left] = 1.0f;
 			break;
-		case RSS: g[SR] = 1.0f;
+		case RSS: g[right] = 1.0f;
 			break;
 		case LRS: g[BL] = 1.0f;
 			break;
 		case RRS: g[BR] = 1.0f;
 			break;
-		case LFH: g[FL] = fold;
+		case LFH: g[heights ? TFL : FL] = heights ? 1.0f : fold;
 			break;
-		case RFH: g[FR] = fold;
+		case RFH: g[heights ? TFR : FR] = heights ? 1.0f : fold;
 			break;
-		case LTS: g[SL] = fold;
+		case LTS:
+			if (heights) g[TFL] = g[TBL] = fold;
+			else g[left] = fold;
 			break;
-		case RTS: g[SR] = fold;
+		case RTS:
+			if (heights) g[TFR] = g[TBR] = fold;
+			else g[right] = fold;
 			break;
-		case LRH: g[BL] = fold;
+		case LRH: g[heights ? TBL : BL] = heights ? 1.0f : fold;
 			break;
-		case RRH: g[BR] = fold;
+		case RRH: g[heights ? TBR : BR] = heights ? 1.0f : fold;
 			break;
-		case LW: g[FL] = g[SL] = fold;
+		case LW: g[FL] = g[left] = fold;
 			break;
-		case RW: g[FR] = g[SR] = fold;
+		case RW: g[FR] = g[right] = fold;
 			break;
 		default: break;
 		}
 		return g;
 	}
 
-	// constant power between the nearest speakers: front, side or back rows, then left to right along the row
-	static gains PositionGains(const mat_pcm::object_state& o)
+	// constant power between the nearest speakers: ear level or height, then front, side or back rows, then left to right
+	// along the row
+	gains PositionGains(const mat_pcm::object_state& o) const
 	{
 		constexpr auto quarter = 1.57079633f;
 		const auto pair = [](gains& g, int a, int b, float f, float level)
@@ -556,6 +595,9 @@ private:
 			g[b] += std::sin(f * quarter) * level;
 		};
 		gains g{};
+		const auto sides = mLayout != SPEAKERS_5_1_4;
+		const auto heights = mLayout != SPEAKERS_7_1;
+		const auto z = std::max(o.z, 0.0f);
 		const auto behindSide = o.y > 0.5f;
 		const auto f = behindSide ? o.y * 2.0f - 1.0f : o.y * 2.0f;
 		const auto nearer = std::cos(f * quarter);
@@ -566,10 +608,27 @@ private:
 		}
 		else if (o.x <= 0.5f) pair(g, FL, FC, o.x * 2.0f, nearer);
 		else pair(g, FC, FR, o.x * 2.0f - 1.0f, nearer);
-		pair(g, SL, SR, o.x, behindSide ? nearer : farther);
+		const auto side = behindSide ? nearer : farther;
+		if (sides) pair(g, SL, SR, o.x, side);
+		// one pair does for the side and the back
+		else if (behindSide) g[BL] = std::cos(o.x * quarter), g[BR] = std::sin(o.x * quarter);
+		else pair(g, BL, BR, o.x, side);
 
-		// there are no height speakers, so the same place at ear level with up to 3 dB less
-		const auto level = o.gain * std::pow(10.0f, -3.0f * std::max(o.z, 0.0f) / 20.0f);
+		auto level = o.gain;
+		if (heights)
+		{
+			for (auto& v : g) v *= std::cos(z * quarter);
+			// the height speakers are a quarter of the way in from the front and the back
+			const auto back = std::clamp((o.y - 0.25f) * 2.0f, 0.0f, 1.0f);
+			const auto up = std::sin(z * quarter);
+			pair(g, TFL, TFR, o.x, up * std::cos(back * quarter));
+			pair(g, TBL, TBR, o.x, up * std::sin(back * quarter));
+		}
+		else
+		{
+			// the same place at ear level with up to 3 dB less
+			level *= std::pow(10.0f, -3.0f * z / 20.0f);
+		}
 		for (auto& v : g) v = v * level < 1e-4f ? 0.0f : v * level;
 		return g;
 	}
@@ -610,7 +669,7 @@ private:
 		}
 	}
 
-	void Render(int outputStart)
+	void Render()
 	{
 		using namespace mat_pcm;
 		for (auto& m : mMix) m.fill(0.0f);
@@ -625,7 +684,7 @@ private:
 				{
 					auto& ch = mChannels[c];
 					ch.target = p.target[c];
-					for (auto o = 0; o < output_channels; ++o)
+					for (auto o = 0; o < max_output_channels; ++o)
 						ch.step[o] = (ch.target[o] - ch.current[o]) / static_cast<float>(p.ramp);
 				}
 				mRampLeft = p.ramp;
@@ -638,7 +697,32 @@ private:
 			at = until;
 		}
 		for (auto& p : mPending) p.position -= half_samples;
-		WriteOutput(outputStart);
+	}
+
+	bool HasOutput(int channel) const { return findSpeakerLayout(mLayout)->channelMask >> output_bits[channel] & 1; }
+
+	// half a second of tone and half a second of nothing from each, low for the LFE
+	void RenderTones()
+	{
+		constexpr auto slot = sample_rate;
+		constexpr auto length = slot / 2;
+		constexpr auto fade = 480;
+		constexpr auto level = 3276.7f; // -20 dBFS
+		const auto channels = OutputChannels();
+		for (auto& m : mMix) m.fill(0.0f);
+		for (auto i = 0; i < mat_pcm::half_samples; ++i)
+		{
+			const auto at = mToneSample % slot;
+			if (at < length)
+			{
+				auto channel = 0;
+				for (auto n = mToneSample / slot; !HasOutput(channel) || n-- > 0;) ++channel;
+				const auto frequency = channel == SUB ? 50.0f : 500.0f;
+				const auto shape = std::min({1.0f, static_cast<float>(at) / fade, static_cast<float>(length - at) / fade});
+				mMix[channel][i] = level * shape * std::sin(6.2831853f * frequency * static_cast<float>(at) / sample_rate);
+			}
+			mToneSample = (mToneSample + 1) % (slot * channels);
+		}
 	}
 
 	static void ReadSamples(const audio_block& b, channel& ch, std::array<float, mat_pcm::half_samples>& out)
@@ -671,7 +755,7 @@ private:
 		{
 			auto& ch = mChannels[c];
 			const auto& in = mInput[c];
-			for (auto o = 0; o < output_channels; ++o)
+			for (auto o = 0; o < max_output_channels; ++o)
 			{
 				const auto step = ramping ? ch.step[o] : 0.0f;
 				auto gain = ch.current[o];
@@ -701,12 +785,15 @@ private:
 		constexpr auto attack = 48;
 		const auto step = (wanted - mLimit) / attack;
 		auto level = mLimit;
-		auto* out = mOutput.data() + static_cast<size_t>(start) * output_channels * 3;
+		auto* out = mOutput.data() + static_cast<size_t>(start) * OutputChannels() * bytes_per_sample;
+		std::array<bool, max_output_channels> used{};
+		for (auto o = 0; o < max_output_channels; ++o) used[o] = HasOutput(o);
 		for (auto i = 0; i < mat_pcm::half_samples; ++i)
 		{
 			if (i < attack) level += step;
-			for (auto o = 0; o < output_channels; ++o)
+			for (auto o = 0; o < max_output_channels; ++o)
 			{
+				if (!used[o]) continue;
 				const auto v = static_cast<int32_t>(std::lround(
 					std::clamp(mMix[o][i] * level * 256.0f, -8388608.0f, 8388607.0f)));
 				*out++ = static_cast<uint8_t>(v >> 16);
@@ -718,6 +805,12 @@ private:
 	}
 
 	static constexpr size_t max_metadata = 4096;
+	// the bit of each output in a channel mask
+	static constexpr std::array<int, max_output_channels> output_bits{0, 1, 2, 3, 4, 5, 9, 10, 12, 14, 15, 17};
+
+	speaker_layout mLayout{SPEAKERS_7_1};
+	bool mTones{false};
+	int mToneSample{0};
 
 	std::vector<audio_block> mBlocks;
 	std::vector<uint8_t> mBed;
@@ -727,7 +820,7 @@ private:
 	bool mStarted{false};
 	float mLimit{1.0f};
 	std::array<std::array<float, mat_pcm::half_samples>, mat_pcm::max_objects> mInput{};
-	std::array<std::array<float, mat_pcm::half_samples>, output_channels> mMix{};
-	std::array<uint8_t, output_bytes> mOutput{};
+	std::array<std::array<float, mat_pcm::half_samples>, max_output_channels> mMix{};
+	std::array<uint8_t, output_samples * max_output_channels * bytes_per_sample> mOutput{};
 };
 #endif

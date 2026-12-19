@@ -210,7 +210,8 @@ What an Apple TV sends for Atmos, worked out from five recordings of two or more
 * Metadata comes every 512 samples, so some halves have none. `11 04 xx DC yy 40` says where it applies: 32 * (14 - `yy` >> 3) samples into the half.
 * harletty-bridge cannot read this, it needs a TrueHD start code in the MAT.
 
-Objects are placed with constant power between the front, side and back pairs, with the centre between the fronts, and moved over the ramp time in the
+Objects are placed with constant power between the front, side and back pairs, with the centre between the fronts, and between ear level and the height
+speakers if the layout has them, and moved over the ramp time in the
 metadata. Object size, zones, distance and priority are ignored.
 
 ## Design reference: matrix and bridge
@@ -412,6 +413,5 @@ builds still report `no_channels`.
 
 ## Not in this plan
 
-* Separate height speakers, the output is 7.1.
 * 4K.
 * HBR without the matrix. The driver reports no channels for it. Asked in the Magewell ticket.

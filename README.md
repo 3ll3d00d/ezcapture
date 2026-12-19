@@ -479,7 +479,17 @@ Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI 
 * 1080p only. At 4K the card loses samples of any 8 channel audio at 192 kHz, so 4K is not supported.
 * The labels have to be applied on the matrix each time playback starts. The filter never talks to the matrix.
 * Only some starts can be decoded. If the audio status shows `HBR slot N unusable`, move the window on the matrix or restart playback. Home Assistant can do this, see [docs/homeassistant.md](docs/homeassistant.md#example-hbr-audio-through-an-hdmi-matrix).
-* An Apple TV puts PCM and object metadata in the MAT, not TrueHD, so no player can decode it. The filter decodes it to 7.1, 24 bit, 48 kHz PCM and the codec is shown as `PCM (Dolby MAT)`. Objects are placed, and moved, between the speakers. Height is folded into the main speakers up to 3 dB lower. This is not Dolby's renderer, so the balance can differ from other equipment. `Dolby MAT not decoded` means the layout was not recognised.
+* An Apple TV puts PCM and object metadata in the MAT, not TrueHD, so no player can decode it. The filter decodes it to 7.1, 24 bit, 48 kHz PCM and the codec is shown as `PCM (Dolby MAT)`. Objects are placed, and moved, between the speakers. They are placed between the speakers chosen in `Atmos speakers`, see below. This is not Dolby's renderer, so the balance can differ from other equipment. `Dolby MAT not decoded` means the layout was not recognised.
+* `Atmos speakers` on the property page is the layout to decode to, it applies at once. It is stored in the `atmosSpeakerLayout` REG_DWORD (71, 514 or 714) under `HKEY_CURRENT_USER\Software\3ll3d00d\MWCapture`.
+
+  | Layout | Channels |
+  |---|---|
+  | 7.1 (default) | FL FR FC LFE BL BR SL SR. Height is folded into these, up to 3 dB lower |
+  | 5.1.4 | FL FR FC LFE BL BR TFL TFR TBL TBR |
+  | 7.1.4 | FL FR FC LFE BL BR SL SR TFL TFR TBL TBR |
+
+  The last two need a player and an audio device that take 10 or 12 channels of PCM. HDMI carries 8. If the player refuses them, 7.1 is used and the log says `channels refused`.
+* `Test tones` replaces the decoded audio with a tone from each of those channels in turn, a second for each, to check that they all reach the right speaker. It only works while Atmos is being decoded and is off again when the filter is next loaded.
 * MAT that holds TrueHD is still sent as TrueHD.
 
 ## Logging

@@ -171,6 +171,17 @@ HRESULT CSignalInfoProp::OnApplyChanges()
 		MessageBoxW(m_Dlg, msg, L"Assumed Peak", MB_OK | MB_ICONWARNING);
 	}
 
+	auto hrSpeakers = S_OK;
+	if (GetDlgItem(m_Dlg, IDC_ATMOS_SPEAKERS) != nullptr)
+	{
+		const auto idx = SendDlgItemMessage(m_Dlg, IDC_ATMOS_SPEAKERS, CB_GETCURSEL, 0, 0);
+		if (idx >= 0 && idx < static_cast<LRESULT>(std::size(speakerLayouts)))
+		{
+			hrSpeakers = mSignalInfo->SetSpeakerLayout(speakerLayouts[idx].id);
+		}
+		mSignalInfo->SetSpeakerTestEnabled(SendDlgItemMessage(m_Dlg, IDC_SPEAKER_TEST, BM_GETCHECK, 0, 0) == BST_CHECKED);
+	}
+
 	bool enableMetrics = static_cast<bool>(SendDlgItemMessage(m_Dlg, IDC_ENABLE_METRICS, BM_GETCHECK, 0, 0));
 	auto hr7 = mSignalInfo->SetMetricsEnabled(enableMetrics);
 
@@ -206,7 +217,7 @@ HRESULT CSignalInfoProp::OnApplyChanges()
 
 	return hr1 == S_OK && hr2 == S_OK && hr3 == S_OK && hr4 == S_OK && hr5 == S_OK && hr6 == S_OK && hr7 == S_OK
 	       && hr8 == S_OK && hr9 == S_OK && hr10 == S_OK && hr11 == S_OK && hr12 == S_OK && hr13 == S_OK && hrAssumeHdr == S_OK
-	       && hrPeak == S_OK && hrAssumePq == S_OK
+	       && hrPeak == S_OK && hrAssumePq == S_OK && hrSpeakers == S_OK
 		       ? S_OK
 		       : E_FAIL;
 }
@@ -335,6 +346,16 @@ INT_PTR CSignalInfoProp::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, L
 				return TRUE;
 			}
 			return FALSE;
+		}
+		if (LOWORD(wParam) == IDC_ATMOS_SPEAKERS && HIWORD(wParam) == CBN_SELCHANGE)
+		{
+			SetDirty();
+			return TRUE;
+		}
+		if (LOWORD(wParam) == IDC_SPEAKER_TEST && HIWORD(wParam) == BN_CLICKED)
+		{
+			SetDirty();
+			return TRUE;
 		}
 		if (LOWORD(wParam) == IDC_ENABLE_AUDIO && HIWORD(wParam) == BN_CLICKED)
 		{
@@ -1185,6 +1206,32 @@ HRESULT CSignalInfoProp::ReloadControls(const bool& rateEnabled, const bool& pro
 	{
 		_snwprintf_s(buffer, _TRUNCATE, L"%u", nits);
 		SendDlgItemMessage(m_Dlg, IDC_ASSUMED_PEAK, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
+	}
+	// only some filters show this option
+	if (GetDlgItem(m_Dlg, IDC_ATMOS_SPEAKERS) != nullptr && mSignalInfo != nullptr)
+	{
+		if (SendDlgItemMessage(m_Dlg, IDC_ATMOS_SPEAKERS, CB_GETCOUNT, 0, 0) == 0)
+		{
+			for (const auto& l : speakerLayouts)
+			{
+				_snwprintf_s(buffer, _TRUNCATE, L"%hs", l.name);
+				SendDlgItemMessage(m_Dlg, IDC_ATMOS_SPEAKERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(buffer));
+			}
+		}
+		if (DWORD layout; SUCCEEDED(mSignalInfo->GetSpeakerLayout(&layout)))
+		{
+			for (size_t i = 0; i < std::size(speakerLayouts); ++i)
+			{
+				if (speakerLayouts[i].id == layout)
+				{
+					SendDlgItemMessage(m_Dlg, IDC_ATMOS_SPEAKERS, CB_SETCURSEL, i, 0);
+				}
+			}
+		}
+		if (bool test; SUCCEEDED(mSignalInfo->IsSpeakerTestEnabled(&test)))
+		{
+			SendDlgItemMessage(m_Dlg, IDC_SPEAKER_TEST, BM_SETCHECK, test, 0);
+		}
 	}
 
 	return S_OK;

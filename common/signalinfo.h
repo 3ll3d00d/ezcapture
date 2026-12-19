@@ -88,6 +88,12 @@ interface __declspec(uuid("6A505550-28B2-4668-BC2C-461E75A63BC4")) ISignalInfo :
 	// the peak brightness used to describe HDR when the signal does not carry it (e.g. LLDV)
 	STDMETHOD(GetAssumedPeakNits)(DWORD* nits) = 0;
 	STDMETHOD(SetAssumedPeakNits)(DWORD nits) = 0;
+	// the speakers that Atmos objects are placed between, see speaker_layout
+	STDMETHOD(GetSpeakerLayout)(DWORD* layout) = 0;
+	STDMETHOD(SetSpeakerLayout)(DWORD layout) = 0;
+	// play a tone from each of those speakers in turn instead of the audio
+	STDMETHOD(IsSpeakerTestEnabled)(bool* enabled) = 0;
+	STDMETHOD(SetSpeakerTestEnabled)(bool enabled) = 0;
 	STDMETHOD(IsMetricsEnabled)(bool* enabled) = 0;
 	STDMETHOD(SetMetricsEnabled)(bool enabled) = 0;
 	STDMETHOD(GetMetricsPort)(DWORD* port) = 0;
