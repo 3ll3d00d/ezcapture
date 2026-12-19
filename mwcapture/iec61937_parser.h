@@ -121,6 +121,17 @@ public:
 	}
 
 	/**
+	 * Dolby MAT shares the TrueHD data type, but can hold PCM and object metadata instead of TrueHD, which is what an Apple
+	 * TV sends for Atmos. A TrueHD decoder finds nothing in it. Every burst seen from an Apple TV starts with these bytes,
+	 * MAT that holds TrueHD starts 07 9E 00 03.
+	 */
+	static bool IsMatPcm(const uint8_t* payload, size_t size)
+	{
+		constexpr uint8_t start[]{0x07, 0x9E, 0x00, 0x09};
+		return size >= sizeof(start) && memcmp(payload, start, sizeof(start)) == 0;
+	}
+
+	/**
 	 * Probes a buffer of big endian IEC 61937 words for data bursts and copies their payload.
 	 * @param buf the words.
 	 * @param bufSize bytes in buf.

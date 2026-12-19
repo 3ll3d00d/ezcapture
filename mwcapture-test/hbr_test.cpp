@@ -272,6 +272,18 @@ TEST(Iec61937Parser, OversizeTrueHdBurstIsDropped)
 	EXPECT_EQ(payloads[1], s.bursts[2].payload);
 }
 
+TEST(Iec61937Parser, TellsMatPcmFromTrueHdInMat)
+{
+	// the start of an Apple TV Atmos burst
+	constexpr uint8_t pcm[]{0x07, 0x9E, 0x00, 0x09, 0x84, 0x01, 0x01, 0x02, 0x85, 0x80};
+	EXPECT_TRUE(iec61937_parser::IsMatPcm(pcm, sizeof(pcm)));
+	// the MAT start code that comes before TrueHD
+	constexpr uint8_t trueHd[]{0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00};
+	EXPECT_FALSE(iec61937_parser::IsMatPcm(trueHd, sizeof(trueHd)));
+	EXPECT_FALSE(iec61937_parser::IsMatPcm(pcm, 3));
+	EXPECT_FALSE(iec61937_parser::IsMatPcm(pcm, 0));
+}
+
 TEST(Iec61937Parser, Ac3BurstSizeIsInBits)
 {
 	// AC3 repeats every 1536 samples of 2 channels = 3072 words

@@ -474,12 +474,12 @@ BGR24 needs 3 bytes per pixel, 1080p60 fits a 5Gbps USB link but 4K needs a 10Gb
 
 ## HBR audio through an HDMI matrix
 
-Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI HBR, which is how an Apple TV sends Dolby MAT. An EZCOO EZ-MX42HAS-ARC matrix can label that audio as 8 channel, 24 bit, 192 kHz LPCM, the card then captures it and the filter recovers the IEC 61937 stream and sends it downstream as TrueHD. Details are in [docs/hbr-over-lpcm-plan.md](docs/hbr-over-lpcm-plan.md).
+Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI HBR, which is how an Apple TV sends Dolby MAT. An EZCOO EZ-MX42HAS-ARC matrix can label that audio as 8 channel, 24 bit, 192 kHz LPCM, the card then captures it and the filter recovers the IEC 61937 stream. Details are in [docs/hbr-over-lpcm-plan.md](docs/hbr-over-lpcm-plan.md).
 
 * 1080p only. At 4K the card loses samples of any 8 channel audio at 192 kHz, so 4K is not supported.
 * The labels have to be applied on the matrix each time playback starts. The filter never talks to the matrix.
 * Only some starts can be decoded. If the audio status shows `HBR slot N unusable`, move the window on the matrix or restart playback. Home Assistant can do this, see [docs/homeassistant.md](docs/homeassistant.md#example-hbr-audio-through-an-hdmi-matrix).
-* Nothing in the filter decodes MAT yet, so expect no sound from it.
+* There is no sound from it yet. An Apple TV puts PCM and object metadata in the MAT, not TrueHD, so no player can decode it. The filter does not send it on and the audio status shows `Dolby MAT, no decoder`. MAT that holds TrueHD is still sent as TrueHD.
 
 ## Logging
 

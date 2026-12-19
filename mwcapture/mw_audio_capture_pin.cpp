@@ -1300,6 +1300,13 @@ bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* ne
 		#endif
 		newAudioFormat->dataBurstSize = payloadSize;
 		mDataBurstFrameCount = 0;
+		if (detectedCodec == TRUEHD && iec61937_parser::IsMatPcm(mParser.Payload(), payloadSize))
+		{
+			// there is no TrueHD in it, so no decoder downstream can play it
+			mParser.PayloadSent();
+			PublishStatusNote("Dolby MAT, no decoder");
+			return false;
+		}
 		return true;
 	}
 	if (S_PARTIAL_DATABURST == res) mDataBurstFrameCount++;

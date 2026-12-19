@@ -69,7 +69,8 @@ slot, order and burst count on 15 recordings with 24 bit labels, including `out2
 2. Only 24 bit labels are protected. Line code labelled as 16 bit is played as ordinary PCM. The bridge therefore confirms every other label before it
    sets the type to PCM, which is the write that makes the card accept the audio. Do not use `matrix_relabel.py` from `tools/mwrawcap`.
 3. If the state goes back to `no_channels` while the automation is moving the window, it waits for the 15 second timer before labelling again.
-4. A stretch of zeros longer than about 60 ms while locked changes the output format from TrueHD to PCM and back, two reconnects.
+4. A stretch of zeros longer than about 60 ms while locked changes the output format from TrueHD to PCM and back, two reconnects
+   (not for an Apple TV, its MAT is no longer sent on as TrueHD).
 5. The first CI run of `a0f51a7` failed only because a vcpkg download timed out.
 
 ## Set up
@@ -151,12 +152,13 @@ Turn the automation on. Touch nothing but the Apple TV remote. Each case must en
 Once, after A and B:
 
 ```powershell
-Select-String "$env:TEMP\MagewellTrace_2*.log" -Pattern 'HBR|No valid audio channels|AudioFormat changed|not able to reconnect|Dropped TrueHD'
+Select-String "$env:TEMP\MagewellTrace_2*.log" -Pattern 'HBR|No valid audio channels|AudioFormat changed|No audio delivered|not able to reconnect|Dropped TrueHD'
 ```
 
 | Look for | Meaning |
 |---|---|
-| One `AudioFormat changed` after each first lock | right. More than that while locked is a fault |
+| `No audio delivered: Dolby MAT, no decoder` after each lock | right for an Apple TV. The MAT holds PCM and metadata, not TrueHD, so it is not sent to the player |
+| `AudioFormat changed` while locked | a fault, unless the source puts TrueHD in the MAT: then one after each first lock is right |
 | `HBR lost frame`, `burst header missing`, `parity errors` while locked | samples lost or damaged. There should be none in B8 |
 | `not able to reconnect` | the player refused the TrueHD format. The decoder can still be working: check for `locked` |
 | About 50 `Found codec` lines a second while locked (full log) | one per burst, as it should be |
