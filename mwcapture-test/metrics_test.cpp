@@ -284,6 +284,44 @@ TEST(SignalIds, AreBuiltFromKnownValues)
 	EXPECT_EQ(audio_output_signal_id(aout), "truehd_192k_24_8ch");
 }
 
+TEST(AudioOutputStatus, DescribesTheFormatBeingDelivered)
+{
+	audio_format af;
+	af.channelLayout = "FL FR FC LFE";
+	af.outputChannelCount = 4;
+	af.bitDepth = 24;
+	af.lfeChannelIndex = 2;
+	af.channelOffsets[2] = 1;
+	const auto s = to_output_status(af);
+	EXPECT_EQ(s.audioOutCodec, "PCM");
+	EXPECT_EQ(s.audioOutChannelLayout, "FL FR FC LFE");
+	EXPECT_EQ(s.audioOutChannelCount, 4);
+	EXPECT_EQ(s.audioOutBitDepth, 24);
+	EXPECT_EQ(s.audioOutFs, 48000u);
+	EXPECT_EQ(s.audioOutLfeOffset, 0);
+	EXPECT_EQ(s.audioOutLfeChannelIndex, 3);
+	EXPECT_EQ(s.audioOutNote, "");
+
+	af.lfeChannelIndex = not_present;
+	EXPECT_EQ(to_output_status(af).audioOutLfeChannelIndex, -1);
+}
+
+TEST(AudioOutputStatus, HidesTheLastFormatWhenNothingIsDelivered)
+{
+	audio_format af;
+	af.channelLayout = "FL FR";
+	af.statusNote = "No channels (HBR?)";
+	const auto s = to_output_status(af);
+	EXPECT_EQ(s.audioOutNote, "No channels (HBR?)");
+	EXPECT_EQ(s.audioOutCodec, "");
+	EXPECT_EQ(s.audioOutChannelLayout, "");
+	EXPECT_EQ(s.audioOutChannelCount, 0);
+	EXPECT_EQ(s.audioOutFs, 0u);
+	EXPECT_EQ(s.audioOutBitDepth, 0);
+	EXPECT_EQ(s.audioOutLfeChannelIndex, -1);
+	EXPECT_EQ(audio_output_signal_id(s), "none");
+}
+
 TEST_F(MetricsTest, LatencySeriesCarryTheSignalIds)
 {
 	auto sink = quill::Frontend::create_or_get_sink<quill::PrometheusSink>("metrics_test_signal_ids");

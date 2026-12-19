@@ -594,7 +594,8 @@ HRESULT CSignalInfoProp::Reload(audio_output_status* payload)
 		return S_OK;
 	}
 	WCHAR buffer[40];
-	_snwprintf_s(buffer, _TRUNCATE, L"%hs", payload->audioOutCodec.c_str());
+	_snwprintf_s(buffer, _TRUNCATE, L"%hs",
+	             (payload->audioOutNote.empty() ? payload->audioOutCodec : payload->audioOutNote).c_str());
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_CODEC, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
 	_snwprintf_s(buffer, _TRUNCATE, L"%d bit", payload->audioOutBitDepth);
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_BIT_DEPTH, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
@@ -615,7 +616,7 @@ HRESULT CSignalInfoProp::Reload(audio_output_status* payload)
 		_snwprintf_s(buffer, _TRUNCATE, L"%d", payload->audioOutLfeChannelIndex);
 	}
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_LFE_CH, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
-	if (payload->audioOutCodec == "PCM")
+	if (payload->audioOutCodec == "PCM" || payload->audioOutCodec.empty())
 	{
 		_snwprintf_s(buffer, _TRUNCATE, L"N/A");
 	}

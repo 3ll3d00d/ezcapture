@@ -118,10 +118,16 @@ protected:
 	hbr_line_decoder mHbrDecoder;
 	// false until the first eligible frame after a reset of the decoder
 	bool mHbrActive{false};
-	std::string mHbrStatusNote;
 	hbr_status_tracker mHbrStatus;
 	// what the card reports, LoadSignal can replace wChannelValid
 	bool mNoChannels{false};
+	// why no audio is delivered, empty while it is
+	std::string mStatusNote;
+	// when the audio was lost (GetTickCount64), 0 while frames arrive
+	uint64_t mLostSince{0};
+	// the signal last published while there was no audio
+	MWCAP_AUDIO_SIGNAL_STATUS mLostStatus{};
+	HDMI_AUDIO_INFOFRAME_PAYLOAD mLostInfo{};
 	std::unique_ptr<audio_capture> mAudioCapture;
 	captured_frame mCapturedFrame{};
 
@@ -147,7 +153,14 @@ protected:
 	void StopCapture();
 	bool OnBitstreamParsed(HRESULT res, audio_format* newAudioFormat);
 	void ResetHbr();
-	void PublishHbrStatus(const std::string& note);
+	// replaces the output format in the status with the reason no audio is delivered, about 22 characters fit on the
+	// property page
+	void PublishStatusNote(const std::string& note);
+	// call for each failed attempt to get audio, reports it once it has lasted for a second
+	void OnAudioLost(const std::string& reason);
+	// call when audio is about to be delivered, restores the status if it was showing a reason
+	void OnAudioDelivered();
+	const char* LostSignalReason() const { return mNoChannels ? "No channels (HBR?)" : "No audio signal"; }
 	// sends the state for automations, call with what an mHbrStatus function returned
 	void PublishHbrState(bool changed);
 	bool ProposeBuffers(ALLOCATOR_PROPERTIES* pProperties) override;

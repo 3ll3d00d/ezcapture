@@ -132,6 +132,7 @@ magewell_audio_capture_pin::magewell_audio_capture_pin(HRESULT* phr, magewell_ca
 			#ifndef NO_LOGGING
 			LOG_ERROR(mLogData.logger, "[{}] Unable to load audio signal", mLogData.prefix);
 			#endif
+			PublishStatusNote(LostSignalReason());
 		}
 	}
 
@@ -225,6 +226,7 @@ HRESULT magewell_audio_capture_pin::OnThreadCreate()
 	#endif
 
 	memset(mCompressedBuffer, 0, sizeof(mCompressedBuffer));
+	mLostSince = 0;
 	ResetHbr();
 
 	auto hChannel = mFilter->GetChannelHandle();
@@ -286,6 +288,7 @@ HRESULT magewell_audio_capture_pin::LoadSignal(HCHANNEL* hChannel)
 		LOG_ERROR(mLogData.logger, "[{}] LoadSignal MWGetAudioSignalStatus", mLogData.prefix);
 		#endif
 		mNoChannels = false;
+		mAudioSignal.signalStatus = {};
 		return S_FALSE;
 	}
 	mNoChannels = mAudioSignal.signalStatus.wChannelValid == 0;
@@ -505,6 +508,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			#endif
 
 			mSinceCodecChange = 0;
+			mLostSince = 0;
 			ResetHbr();
 			PublishHbrState(mHbrStatus.Reset());
 			BACKOFF;
@@ -526,10 +530,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 		if (S_OK != sigLoaded)
 		{
-			if (mSinceCodecChange > 0)
-			{
-				mFilter->OnAudioSignalLoaded(&mAudioSignal);
-			}
+			OnAudioLost(LostSignalReason());
 			ResetHbr();
 
 			mSinceCodecChange = 0;
@@ -542,8 +543,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			LOG_WARNING(mLogData.logger, "[{}] Reported bit depth is 0, retry after backoff", mLogData.prefix);
 			#endif
 
-			if (mSinceCodecChange > 0)
-				mFilter->OnAudioSignalLoaded(&mAudioSignal);
+			OnAudioLost(LostSignalReason());
 
 			mSinceCodecChange = 0;
 			BACKOFF;
@@ -556,8 +556,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			            mAudioSignal.audioInfo.byChannelAllocation);
 			#endif
 
-			if (mSinceCodecChange > 0)
-				mFilter->OnAudioSignalLoaded(&mAudioSignal);
+			OnAudioLost("Bad channel allocation");
 
 			mSinceCodecChange = 0;
 			BACKOFF;
@@ -573,8 +572,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			LOG_TRACE_L1(mLogData.logger, "[{}] No output channels in signal, retry after backoff", mLogData.prefix);
 			#endif
 
-			if (mSinceCodecChange > 0)
-				mFilter->OnAudioSignalLoaded(&mAudioSignal);
+			OnAudioLost(LostSignalReason());
 
 			mSinceLast = 0;
 			mSinceCodecChange = 0;
@@ -604,9 +602,13 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			continue;
 		}
 
-		if (dwRet == WAIT_TIMEOUT && !checkQueue && proDevice && !mNoChannels)
+		if (dwRet == WAIT_TIMEOUT && !checkQueue)
 		{
-			PublishHbrState(mHbrStatus.OnOther(GetTickCount64()));
+			OnAudioLost("No audio frames");
+			if (proDevice && !mNoChannels)
+			{
+				PublishHbrState(mHbrStatus.OnOther(GetTickCount64()));
+			}
 		}
 
 		if (notified || checkQueue)
@@ -756,6 +758,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 		if (frameCopied)
 		{
 			mFrameCounter++;
+			mLostSince = 0;
 
 			#ifndef NO_LOGGING
 			LOG_TRACE_L3(mLogData.logger, "[{}] Reading frame {}", mLogData.prefix, mFrameCounter);
@@ -821,15 +824,11 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 				const auto& hs = mHbrDecoder.State();
 				if (hs.locked && !hs.usable)
 				{
-					PublishHbrStatus(std::format("HBR window unusable (slot {})", hs.slot));
+					PublishStatusNote(std::format("HBR slot {} unusable", hs.slot));
 				}
 				else if (hbrAction == hbr_line_decoder::action::silent)
 				{
-					PublishHbrStatus("HBR not locked");
-				}
-				else
-				{
-					PublishHbrStatus("");
+					PublishStatusNote("HBR not locked");
 				}
 			}
 			else
@@ -968,7 +967,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 					            mLogData.prefix, static_cast<unsigned long>(hr));
 					#endif
 
-					// TODO communicate that we need to change somehow
+					PublishStatusNote(std::format("Rejected: {}", codecNames[newAudioFormat.codec]));
 					BACKOFF;
 					continue;
 				}
@@ -979,6 +978,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 			if (newAudioFormat.codec == PCM || mParser.PayloadSize() > 0)
 			{
+				OnAudioDelivered();
 				retVal = audio_capture_pin::GetDeliveryBuffer(ppSample, pStartTime, pEndTime, dwFlags);
 				GetReferenceTime(&now);
 				mFrameTs.snap(now, BUFFER_ALLOCATED);
@@ -1315,7 +1315,6 @@ void magewell_audio_capture_pin::ResetHbr()
 	mHbrDecoder.Reset();
 	mHbrActive = false;
 	mHbrStatus.RestartSearch();
-	PublishHbrStatus("");
 }
 
 void magewell_audio_capture_pin::PublishHbrState(bool changed)
@@ -1332,16 +1331,53 @@ void magewell_audio_capture_pin::PublishHbrState(bool changed)
 	mFilter->OnHbrStateChanged(mHbrStatus.State(), mHbrStatus.Attempt(), &mAudioSignal);
 }
 
-void magewell_audio_capture_pin::PublishHbrStatus(const std::string& note)
+void magewell_audio_capture_pin::PublishStatusNote(const std::string& note)
 {
-	if (note == mHbrStatusNote)
+	if (note == mStatusNote)
 	{
 		return;
 	}
-	mHbrStatusNote = note;
+	#ifndef NO_LOGGING
+	LOG_WARNING(mLogData.logger, "[{}] No audio delivered: {}", mLogData.prefix, note);
+	#endif
+	mStatusNote = note;
 	audio_format status(mAudioFormat);
 	status.statusNote = note;
 	mFilter->OnAudioFormatLoaded(&status);
+}
+
+void magewell_audio_capture_pin::OnAudioLost(const std::string& reason)
+{
+	const auto now = GetTickCount64();
+	if (mLostSince == 0)
+	{
+		mLostSince = now;
+	}
+	// a format change can drop the audio for a moment
+	if (now - mLostSince < 1000)
+	{
+		return;
+	}
+	const auto& st = mAudioSignal.signalStatus;
+	const auto& ai = mAudioSignal.audioInfo;
+	if (reason != mStatusNote || memcmp(&mLostStatus, &st, sizeof(st)) != 0 || memcmp(&mLostInfo, &ai, sizeof(ai)) != 0)
+	{
+		mLostStatus = st;
+		mLostInfo = ai;
+		mFilter->OnAudioSignalLoaded(&mAudioSignal);
+	}
+	PublishStatusNote(reason);
+}
+
+void magewell_audio_capture_pin::OnAudioDelivered()
+{
+	if (mStatusNote.empty())
+	{
+		return;
+	}
+	mStatusNote.clear();
+	mFilter->OnAudioSignalLoaded(&mAudioSignal);
+	mFilter->OnAudioFormatLoaded(&mAudioFormat);
 }
 
 void magewell_audio_capture_pin::StopCapture()

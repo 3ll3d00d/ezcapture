@@ -325,7 +325,7 @@ Search cost matters: this runs on the capture thread every 1 ms. Once locked, de
 **When locked and usable**, set `newAudioFormat.bitDepth` to 16 and `bitDepthInBytes` to 2 **before** `ShouldChangeMediaType`, on every frame:
 `LoadFormat` sets them back to 24 bits each time round the loop.
 
-**Show the state.** Log each change of lock, `S`, swap and usable. Report "HBR window unusable (slot N)" in the audio status, so that the user
+**Show the state.** Log each change of lock, `S`, swap and usable. Report "HBR slot N unusable" in the audio status, so that the user
 knows to restart playback.
 
 **Tests.** Write an encoder in the test: words to subframes, to line levels, to a 24 bit window at any `S` and swap. A subframe, as seen in the recordings, in

@@ -536,13 +536,16 @@ struct audio_input_status
 struct audio_output_status
 {
 	std::string audioOutChannelLayout;
-	unsigned char audioOutBitDepth;
+	unsigned char audioOutBitDepth{0};
+	// empty while no audio is delivered
 	std::string audioOutCodec;
-	unsigned long audioOutFs;
-	short audioOutLfeOffset;
-	int audioOutLfeChannelIndex;
-	unsigned short audioOutChannelCount;
-	uint16_t audioOutDataBurstSize;
+	unsigned long audioOutFs{0};
+	short audioOutLfeOffset{0};
+	int audioOutLfeChannelIndex{-1};
+	unsigned short audioOutChannelCount{0};
+	uint16_t audioOutDataBurstSize{0};
+	// why no audio is delivered, shown on the property page in place of the codec
+	std::string audioOutNote;
 };
 
 struct video_input_status
@@ -749,9 +752,32 @@ struct audio_format
 	codec codec{PCM};
 	// encoded content only
 	uint16_t dataBurstSize{0};
-	// shown in place of the codec name in the audio status when not empty, e.g. to explain why nothing is delivered
+	// why no audio is delivered, the rest of the format is not reported while this is set
 	std::string statusNote;
 };
+
+inline audio_output_status to_output_status(const audio_format& af)
+{
+	audio_output_status s;
+	if (!af.statusNote.empty())
+	{
+		s.audioOutNote = af.statusNote;
+		return s;
+	}
+	s.audioOutChannelLayout = af.channelLayout;
+	s.audioOutBitDepth = af.bitDepth;
+	s.audioOutCodec = codecNames[af.codec];
+	s.audioOutFs = af.fs;
+	constexpr double epsilon = 1e-6;
+	s.audioOutLfeOffset = std::abs(af.lfeLevelAdjustment - unity) <= epsilon * std::abs(af.lfeLevelAdjustment) ? 0 : -10;
+	if (af.lfeChannelIndex != not_present)
+	{
+		s.audioOutLfeChannelIndex = af.lfeChannelIndex + af.channelOffsets[af.lfeChannelIndex];
+	}
+	s.audioOutChannelCount = af.outputChannelCount;
+	s.audioOutDataBurstSize = af.dataBurstSize;
+	return s;
+}
 
 enum frame_writer_strategy :uint8_t
 {

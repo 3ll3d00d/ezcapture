@@ -478,7 +478,7 @@ Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI 
 
 * 1080p only. At 4K the card loses samples of any 8 channel audio at 192 kHz, so 4K is not supported.
 * The labels have to be applied on the matrix each time playback starts. The filter never talks to the matrix.
-* Only some starts can be decoded. If the audio status shows `HBR window unusable (slot N)`, move the window on the matrix or restart playback. Home Assistant can do this, see [docs/homeassistant.md](docs/homeassistant.md#example-hbr-audio-through-an-hdmi-matrix).
+* Only some starts can be decoded. If the audio status shows `HBR slot N unusable`, move the window on the matrix or restart playback. Home Assistant can do this, see [docs/homeassistant.md](docs/homeassistant.md#example-hbr-audio-through-an-hdmi-matrix).
 * Nothing in the filter decodes MAT yet, so expect no sound from it.
 
 ## Logging

@@ -1312,25 +1312,7 @@ void capture_filter::OnHdrUpdated(MediaSideDataHDR* hdr, MediaSideDataHDRContent
 
 void capture_filter::OnAudioFormatLoaded(audio_format* af)
 {
-	mAudioOutputStatus.audioOutChannelLayout = af->channelLayout;
-	mAudioOutputStatus.audioOutBitDepth = af->bitDepth;
-	mAudioOutputStatus.audioOutCodec = af->statusNote.empty() ? codecNames[af->codec] : af->statusNote;
-	mAudioOutputStatus.audioOutFs = af->fs;
-	constexpr double epsilon = 1e-6;
-	mAudioOutputStatus.audioOutLfeOffset = std::abs(af->lfeLevelAdjustment - unity) <= epsilon * std::abs(
-		                                       af->lfeLevelAdjustment)
-		                                       ? 0
-		                                       : -10;
-	if (af->lfeChannelIndex == not_present)
-	{
-		mAudioOutputStatus.audioOutLfeChannelIndex = -1;
-	}
-	else
-	{
-		mAudioOutputStatus.audioOutLfeChannelIndex = af->lfeChannelIndex + af->channelOffsets[af->lfeChannelIndex];
-	}
-	mAudioOutputStatus.audioOutChannelCount = af->outputChannelCount;
-	mAudioOutputStatus.audioOutDataBurstSize = af->dataBurstSize;
+	mAudioOutputStatus = to_output_status(*af);
 
 	PublishAudioSignalMetrics();
 
