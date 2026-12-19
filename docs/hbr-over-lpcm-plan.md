@@ -212,7 +212,9 @@ What an Apple TV sends for Atmos, worked out from five recordings of two or more
 
 Objects are placed with constant power between the front, side and back pairs, with the centre between the fronts, and between ear level and the height
 speakers if the layout has them, and moved over the ramp time in the
-metadata. Object size, zones, distance and priority are ignored.
+metadata. Object size, zones, snap, distance, screen scaling and priority are ignored: none of the recordings use them. The log says
+`Atmos metadata that is not used` if a title does. When the sum is too loud for 24 bits a limiter that looks 5 ms ahead turns all of the channels down
+together, the log has a line for each 10 seconds that needed it, `Atmos turned down by`.
 
 ## Design reference: matrix and bridge
 

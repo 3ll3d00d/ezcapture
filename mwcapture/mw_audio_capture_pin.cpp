@@ -1218,6 +1218,10 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	mFrameTs.snap(now, CONVERTED);
 
 	auto endTime = mCurrentFrameTime;
+	if (mAudioFormat.matSamples > 0)
+	{
+		endTime -= static_cast<int64_t>(mAudioFormat.sampleInterval * mat_pcm_decoder::delay_samples);
+	}
 	auto startTime = endTime - static_cast<long>(mAudioFormat.sampleInterval * samplesCaptured);
 
 	mFrameTs.end();
@@ -1345,6 +1349,35 @@ bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* ne
 	return false;
 }
 
+void magewell_audio_capture_pin::LogMatStats()
+{
+	if (const auto unused = mMatDecoder.UnusedFields(); unused != mMatUnusedFields)
+	{
+		mMatUnusedFields = unused;
+		#ifndef NO_LOGGING
+		std::string names;
+		for (size_t i = 0; i < std::size(mat_pcm::unused_field_names); ++i)
+		{
+			if (unused >> i & 1) names += std::format(" {}", mat_pcm::unused_field_names[i]);
+		}
+		LOG_INFO(mLogData.logger, "[{}] Atmos metadata that is not used:{}", mLogData.prefix, names);
+		#endif
+	}
+	// every 10 seconds
+	if (++mMatBursts >= 500)
+	{
+		mMatBursts = 0;
+		const auto [gain, samples] = mMatDecoder.TakeLimiterStats();
+		#ifndef NO_LOGGING
+		if (samples > 0)
+		{
+			LOG_INFO(mLogData.logger, "[{}] Atmos turned down by up to {:.1f} dB for {} ms of the last 10 s",
+			         mLogData.prefix, -20.0 * std::log10(gain), samples * 1000LL / mat_pcm_decoder::sample_rate);
+		}
+		#endif
+	}
+}
+
 bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 {
 	if (mAudioFormat.matSamples == 0 && mMatFailures == 0)
@@ -1383,6 +1416,7 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 		return false;
 	}
 	mMatFailures = 0;
+	LogMatStats();
 	#ifndef NO_LOGGING
 	if (mAudioFormat.matSamples == 0 || mAudioFormat.outputChannelCount != layout.channelCount)
 	{

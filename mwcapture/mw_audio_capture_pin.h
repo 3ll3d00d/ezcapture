@@ -128,6 +128,10 @@ protected:
 	mat_pcm_decoder mMatDecoder;
 	// bursts in a row it could not decode
 	int mMatFailures{0};
+	// for the log
+	int mMatBursts{0};
+	uint32_t mMatUnusedFields{0};
+	void LogMatStats();
 	// the player would not take this layout so 7.1 is used until another is chosen, 7.1 for none
 	speaker_layout mRefusedLayout{SPEAKERS_7_1};
 	// what the card reports, LoadSignal can replace wChannelValid

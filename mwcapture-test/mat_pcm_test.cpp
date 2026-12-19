@@ -58,6 +58,7 @@ namespace
 		int y; // 0 to 62
 		int z; // 0 to 15
 		int gain{0}; // 0: 0 dB, 1: silent
+		bool snap{false};
 	};
 
 	// a 7.1.4 bed, as an Apple TV sends, and objects
@@ -88,10 +89,10 @@ namespace
 			e.put(1, 1);
 			e.put(o.z, 4);
 			e.put(0, 1); // distance
-			e.put(0, 4); // zones, elevation
+			e.put(1, 4); // zones, elevation
 			e.put(0, 2); // size
 			e.put(0, 1); // screen
-			e.put(0, 1); // snap
+			e.put(o.snap, 1);
 			e.put(0, 1);
 		}
 		const auto size = static_cast<uint32_t>(e.bytes.size());
@@ -218,6 +219,8 @@ TEST(MatPcmDecoder, BedChannelsGoToTheirSpeakers)
 	{
 		const auto d = std::make_unique<mat_pcm_decoder>();
 		const auto b = Burst(m, m, Level(1, c.channel, 8000));
+		// twice, as the output is behind
+		ASSERT_TRUE(d->Decode(b.data(), b.size()));
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
 		EXPECT_EQ(d->BedChannels(), 12);
 		EXPECT_EQ(d->Objects(), 13);
@@ -259,7 +262,7 @@ TEST(MatPcmDecoder, ObjectsGoToTheirPlace)
 		{
 			auto expected = 0.0;
 			for (const auto& [output, gain] : c.outputs) if (output == o) expected = gain * 8000;
-			EXPECT_NEAR(Sample(*d, 100, o), expected, 0.5) << c.o.x << "," << c.o.y << "," << c.o.z << " " << o;
+			EXPECT_NEAR(Sample(*d, 500, o), expected, 0.5) << c.o.x << "," << c.o.y << "," << c.o.z << " " << o;
 		}
 	}
 }
@@ -271,24 +274,85 @@ TEST(MatPcmDecoder, MovesSmoothlyFromTheRightSample)
 	const auto right = Metadata({{62, 0, 0}}, 1, 384); // over 512 samples
 	const auto none = std::vector<uint8_t>{0x33, 0x82, 0x85};
 	const auto level = Level(1, 12, 8000);
-	auto b = Burst(left, none, level);
-	ASSERT_TRUE(d->Decode(b.data(), b.size()));
-	EXPECT_NEAR(Sample(*d, 2 * half - 1, FL), 8000, 0.5);
-
-	b = Burst(right, none, level);
-	ASSERT_TRUE(d->Decode(b.data(), b.size()));
-	EXPECT_NEAR(Sample(*d, 383, FL), 8000, 0.5);
-	EXPECT_NEAR(Sample(*d, 383, FR), 0, 0.5);
-	EXPECT_LT(Sample(*d, 384, FL), 8000);
-	// half way, which is in the second half of the burst
-	EXPECT_NEAR(Sample(*d, 384 + 255, FL), 4000, 1);
-	EXPECT_NEAR(Sample(*d, 384 + 255, FR), 4000, 1);
-	EXPECT_NEAR(Sample(*d, 384 + 511, FL), 0, 0.5);
-	EXPECT_NEAR(Sample(*d, 2 * half - 1, FR), 8000, 0.5);
-	for (auto i = 1; i < 2 * half; ++i)
+	std::vector<double> fl, fr;
+	for (const auto& b : {Burst(left, none, level), Burst(right, none, level), Burst(none, none, level)})
 	{
-		ASSERT_LT(std::abs(Sample(*d, i, FL) - Sample(*d, i - 1, FL)), 17) << i;
+		ASSERT_TRUE(d->Decode(b.data(), b.size()));
+		for (auto i = 0; i < 2 * half; ++i)
+		{
+			fl.push_back(Sample(*d, i, FL));
+			fr.push_back(Sample(*d, i, FR));
+		}
 	}
+	constexpr auto from = mat_pcm_decoder::delay_samples;
+	EXPECT_NEAR(fl[from - 1], 0, 0.5);
+	EXPECT_NEAR(fl[from], 8000, 0.5);
+	constexpr auto move = from + 2 * half + 384;
+	EXPECT_NEAR(fl[move - 1], 8000, 0.5);
+	EXPECT_NEAR(fr[move - 1], 0, 0.5);
+	EXPECT_LT(fl[move], 8000);
+	// half way, which is in the second half of the burst
+	EXPECT_NEAR(fl[move + 255], 4000, 1);
+	EXPECT_NEAR(fr[move + 255], 4000, 1);
+	EXPECT_NEAR(fl[move + 511], 0, 0.5);
+	EXPECT_NEAR(fr[move + 511], 8000, 0.5);
+	for (size_t i = from + 1; i < fl.size(); ++i)
+	{
+		ASSERT_LT(std::abs(fl[i] - fl[i - 1]), 17) << i;
+	}
+}
+
+TEST(PeakLimiter, LeavesQuietAudioAlone)
+{
+	peak_limiter l;
+	for (auto i = 0; i < 2000; ++i) ASSERT_EQ(l.Next(32767.0f), 1.0f);
+	EXPECT_EQ(l.TakeStats().second, 0);
+}
+
+TEST(PeakLimiter, TurnsDownSmoothlyBeforeThePeakAndBackUp)
+{
+	peak_limiter l;
+	constexpr auto delay = peak_limiter::look_ahead - 1;
+	std::mt19937 rng(3);
+	std::vector<float> peaks(80000, 1000.0f);
+	peaks[5000] = 65534.0f; // needs 0.5
+	for (auto i = 20000; i < 30000; ++i) peaks[i] = static_cast<float>(rng() % 90000);
+	std::vector<float> gains;
+	for (const auto p : peaks) gains.push_back(l.Next(p));
+	for (size_t i = delay; i < gains.size(); ++i)
+	{
+		ASSERT_LE(peaks[i - delay] * gains[i], 32767.0f * 1.0001f) << i;
+		// at most the whole way in the 5 ms, never a jump
+		ASSERT_LE(std::abs(gains[i] - gains[i - 1]), 1.0f / delay) << i;
+	}
+	EXPECT_EQ(gains[4999], 1.0f);
+	EXPECT_NEAR(gains[5000 + delay], 0.5f, 0.02f);
+	EXPECT_LT(gains[5000 + delay + 2400], 0.75f);
+	EXPECT_GT(gains[5000 + delay + 14400], 0.97f);
+	EXPECT_EQ(gains.back(), 1.0f);
+	const auto [lowest, samples] = l.TakeStats();
+	EXPECT_NEAR(lowest, 32767.0f / 90000, 0.02f);
+	EXPECT_GT(samples, 10000);
+	EXPECT_EQ(l.TakeStats().second, 0);
+}
+
+TEST(MatPcmDecoder, ReportsMetadataItDoesNotUse)
+{
+	const auto d = std::make_unique<mat_pcm_decoder>();
+	auto m = Metadata({{0, 0, 0}}, 0, 0);
+	auto b = Burst(m, m, Level(1, 12, 8000));
+	ASSERT_TRUE(d->Decode(b.data(), b.size()));
+	EXPECT_EQ(d->UnusedFields(), 0u);
+	m = Metadata({{0, 0, 0, 0, true}}, 0, 0);
+	b = Burst(m, m, Level(1, 12, 8000));
+	ASSERT_TRUE(d->Decode(b.data(), b.size()));
+	EXPECT_EQ(d->UnusedFields(), static_cast<uint32_t>(mat_pcm::UNUSED_SNAP));
+	// not from an object that is silent
+	const auto d2 = std::make_unique<mat_pcm_decoder>();
+	m = Metadata({{0, 0, 0, 1, true}}, 0, 0);
+	b = Burst(m, m, Level(1, 12, 8000));
+	ASSERT_TRUE(d2->Decode(b.data(), b.size()));
+	EXPECT_EQ(d2->UnusedFields(), 0u);
 }
 
 TEST(MatPcmDecoder, HeightsGoToTheirSpeakers)
@@ -365,7 +429,7 @@ TEST(MatPcmDecoder, BedHeightsGoToTheirSpeakers)
 		d->SetLayout(SPEAKERS_7_1_4);
 		const auto b = Burst(m, m, Level(1, 8 + c, 8000));
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
-		for (auto o = 0; o < 12; ++o) EXPECT_NEAR(Sample(*d, 100, o), o == 8 + c ? 8000 : 0, 0.5) << c << " " << o;
+		for (auto o = 0; o < 12; ++o) EXPECT_NEAR(Sample(*d, 500, o), o == 8 + c ? 8000 : 0, 0.5) << c << " " << o;
 	}
 }
 

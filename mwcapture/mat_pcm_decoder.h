@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -114,8 +115,22 @@ namespace mat_pcm
 		std::vector<object_state> objects;
 	};
 
+	// parts of the metadata that the decoder reads past, only reported if they are used
+	enum unused_field : uint32_t
+	{
+		UNUSED_SIZE = 1,
+		UNUSED_ZONES = 2,
+		UNUSED_SNAP = 4,
+		UNUSED_DISTANCE = 8,
+		UNUSED_SCREEN = 16,
+		UNUSED_ADDITIONAL = 32
+	};
+
+	constexpr const char* unused_field_names[]{"size", "zones", "snap", "distance", "screen", "additional"};
+
 	struct object_metadata
 	{
+		uint32_t unused{0}; // unused_field bits
 		int objectCount{0};
 		// the first objects are fixed to these speakers, the rest have positions
 		std::vector<uint8_t> bed;
@@ -177,6 +192,7 @@ namespace mat_pcm
 			{
 				const auto inBed = o < static_cast<int>(md.bed.size());
 				object_info info;
+				uint32_t unused = 0;
 				for (auto b = 0; b < blocks; ++b)
 				{
 					info.active = !r.flag();
@@ -234,21 +250,46 @@ namespace mat_pcm
 							info.x = std::clamp(info.x, 0.0f, 1.0f);
 							info.y = std::clamp(info.y, 0.0f, 1.0f);
 							info.z = std::clamp(info.z, -1.0f, 1.0f);
-							if (r.flag() && !r.flag()) r.skip(4); // distance
+							unused &= ~UNUSED_DISTANCE;
+							if (r.flag())
+							{
+								unused |= UNUSED_DISTANCE;
+								if (!r.flag()) r.skip(4);
+							}
 						}
-						if (parts & 2) r.skip(4); // zones, elevation
+						if (parts & 2)
+						{
+							const auto zones = r.get(3);
+							const auto elevation = r.flag();
+							unused = zones != 0 || !elevation ? unused | UNUSED_ZONES : unused & ~UNUSED_ZONES;
+						}
 						if (parts & 4)
 						{
 							const auto size = r.get(2);
 							r.skip(size == 1 ? 5 : size == 2 ? 15 : 0);
+							unused = size != 0 ? unused | UNUSED_SIZE : unused & ~UNUSED_SIZE;
 						}
-						if (parts & 8 && r.flag()) r.skip(5); // screen
-						r.skip(1); // snap
+						if (parts & 8)
+						{
+							unused &= ~UNUSED_SCREEN;
+							if (r.flag())
+							{
+								unused |= UNUSED_SCREEN;
+								r.skip(5);
+							}
+						}
+						unused = r.flag() ? unused | UNUSED_SNAP : unused & ~UNUSED_SNAP;
 					}
-					if (r.flag()) r.skip((r.get(4) + 1) * 8);
+					if (r.flag())
+					{
+						md.unused |= UNUSED_ADDITIONAL;
+						r.skip((r.get(4) + 1) * 8);
+					}
 
 					auto& s = md.updates[b].objects[o];
 					s.gain = info.active && info.gainDb > -128 ? std::pow(10.0f, static_cast<float>(info.gainDb) / 20.0f) : 0.0f;
+					// what a silent object has does not matter
+					if (s.gain > 0.0f) md.unused |= unused;
 					s.x = info.x;
 					s.y = info.y;
 					s.z = info.z;
@@ -368,6 +409,66 @@ namespace mat_pcm
 	}
 }
 
+// Keeps the peaks within 16 bits with a gain that starts to fall before a peak and is nearly back up 0.3 s after it. The
+// audio it is for has to be delayed by look_ahead - 1 samples.
+class peak_limiter
+{
+public:
+	static constexpr int look_ahead = 240; // 5 ms at 48 kHz
+
+	peak_limiter() { Reset(); }
+
+	void Reset()
+	{
+		mNeeded.fill(1.0f);
+		mHeld.fill(1.0f);
+		mPos = 0;
+		mSinceNeeded = look_ahead;
+		mSinceHeld = look_ahead;
+		mEnvelope = 1.0f;
+	}
+
+	// takes the peak of the newest sample, returns the gain for the one look_ahead - 1 before it
+	float Next(float peak)
+	{
+		constexpr auto ceiling = 32767.0f;
+		constexpr auto release = 1.0f / 4800.0f;
+		mNeeded[mPos] = peak > ceiling ? ceiling / peak : 1.0f;
+		mSinceNeeded = mNeeded[mPos] < 1.0f ? 0 : std::min(mSinceNeeded + 1, look_ahead);
+
+		// the lowest of the window, then held there and released, then averaged over the window: each value averaged is no
+		// more than what the sample going out needs, so the average is not either
+		mEnvelope += (1.0f - mEnvelope) * release;
+		// a float stops getting closer just short of 1, and 0.01 dB is not heard
+		if (mEnvelope > 0.999f) mEnvelope = 1.0f;
+		if (mSinceNeeded < look_ahead) mEnvelope = std::min(mEnvelope, *std::ranges::min_element(mNeeded));
+		mHeld[mPos] = mEnvelope;
+		mSinceHeld = mEnvelope < 1.0f ? 0 : std::min(mSinceHeld + 1, look_ahead);
+		mPos = (mPos + 1) % look_ahead;
+		if (mSinceHeld >= look_ahead) return 1.0f;
+
+		auto sum = 0.0f;
+		for (const auto v : mHeld) sum += v;
+		const auto gain = sum / look_ahead;
+		mLowest = std::min(mLowest, gain);
+		++mLimited;
+		return gain;
+	}
+
+	// the lowest gain and how many samples were turned down since the last call
+	std::pair<float, int> TakeStats() { return {std::exchange(mLowest, 1.0f), std::exchange(mLimited, 0)}; }
+
+private:
+	std::array<float, look_ahead> mNeeded{};
+	std::array<float, look_ahead> mHeld{};
+	int mPos{0};
+	int mSinceNeeded{look_ahead};
+	int mSinceHeld{look_ahead};
+	float mEnvelope{1.0f};
+	float mLowest{1.0f};
+	int mLimited{0};
+};
+
 class mat_pcm_decoder
 {
 public:
@@ -375,6 +476,8 @@ public:
 	static constexpr int max_output_channels = 12; // FL FR FC LFE BL BR SL SR TFL TFR TBL TBR, 5.1.4 leaves out SL SR
 	static constexpr int output_samples = 2 * mat_pcm::half_samples;
 	static constexpr int bytes_per_sample = 3;
+	// how far the output is behind the burst it comes from
+	static constexpr int delay_samples = peak_limiter::look_ahead - 1;
 
 	/**
 	 * Decodes one burst.
@@ -433,11 +536,17 @@ public:
 		mPending.clear();
 		mRampLeft = 0;
 		mStarted = false;
-		mLimit = 1.0f;
+		mLimiter.Reset();
+		for (auto& d : mDelay) d.fill(0.0f);
+		mDelayPos = 0;
 	}
 
 	// interleaved 24 bit big endian samples, which is what MEDIASUBTYPE_PCM_IN24 means
 	const uint8_t* Output() const { return mOutput.data(); }
+	// the lowest gain used to keep loud moments from clipping and how many samples it applied to, since the last call
+	std::pair<float, int> TakeLimiterStats() { return mLimiter.TakeStats(); }
+	// unused_field bits for everything seen so far
+	uint32_t UnusedFields() const { return mUnused; }
 	speaker_layout Layout() const { return mLayout; }
 	int OutputChannels() const { return findSpeakerLayout(mLayout)->channelCount; }
 	int OutputBytes() const { return output_samples * OutputChannels() * bytes_per_sample; }
@@ -636,6 +745,7 @@ private:
 	void QueueUpdates(const mat_pcm::object_metadata& md, int position)
 	{
 		mBed = md.bed;
+		mUnused |= md.unused;
 		if (mChannels.size() != static_cast<size_t>(md.objectCount))
 		{
 			mChannels.assign(md.objectCount, {});
@@ -778,31 +888,30 @@ private:
 
 	void WriteOutput(int start)
 	{
-		// many channels go into each speaker, so turn loud moments down rather than clip them
-		auto peak = 0.0f;
-		for (const auto& m : mMix) for (const auto v : m) peak = std::max(peak, std::abs(v));
-		const auto wanted = std::min(peak > 32767.0f ? 32767.0f / peak : 1.0f, mLimit + 0.01f);
-		constexpr auto attack = 48;
-		const auto step = (wanted - mLimit) / attack;
-		auto level = mLimit;
 		auto* out = mOutput.data() + static_cast<size_t>(start) * OutputChannels() * bytes_per_sample;
-		std::array<bool, max_output_channels> used{};
-		for (auto o = 0; o < max_output_channels; ++o) used[o] = HasOutput(o);
+		std::array<int, max_output_channels> used{};
+		auto channels = 0;
+		for (auto o = 0; o < max_output_channels; ++o) if (HasOutput(o)) used[channels++] = o;
 		for (auto i = 0; i < mat_pcm::half_samples; ++i)
 		{
-			if (i < attack) level += step;
-			for (auto o = 0; o < max_output_channels; ++o)
+			auto peak = 0.0f;
+			for (auto c = 0; c < channels; ++c) peak = std::max(peak, std::abs(mMix[used[c]][i]));
+			const auto gain = mLimiter.Next(peak);
+			auto& delayed = mDelay[mDelayPos];
+			for (auto c = 0; c < channels; ++c)
 			{
-				if (!used[o]) continue;
+				// the oldest sample goes out as the newest comes in
+				const auto sample = std::exchange(delayed[c], mMix[used[c]][i]);
 				const auto v = static_cast<int32_t>(std::lround(
-					std::clamp(mMix[o][i] * level * 256.0f, -8388608.0f, 8388607.0f)));
+					std::clamp(sample * gain * 256.0f, -8388608.0f, 8388607.0f)));
 				*out++ = static_cast<uint8_t>(v >> 16);
 				*out++ = static_cast<uint8_t>(v >> 8);
 				*out++ = static_cast<uint8_t>(v);
 			}
+			mDelayPos = (mDelayPos + 1) % delay_samples;
 		}
-		mLimit = std::min(wanted, 1.0f);
 	}
+
 
 	static constexpr size_t max_metadata = 4096;
 	// the bit of each output in a channel mask
@@ -818,7 +927,10 @@ private:
 	std::vector<pending_update> mPending;
 	int mRampLeft{0};
 	bool mStarted{false};
-	float mLimit{1.0f};
+	uint32_t mUnused{0};
+	peak_limiter mLimiter;
+	std::array<std::array<float, max_output_channels>, delay_samples> mDelay{};
+	int mDelayPos{0};
 	std::array<std::array<float, mat_pcm::half_samples>, mat_pcm::max_objects> mInput{};
 	std::array<std::array<float, mat_pcm::half_samples>, max_output_channels> mMix{};
 	std::array<uint8_t, output_samples * max_output_channels * bytes_per_sample> mOutput{};
