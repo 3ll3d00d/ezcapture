@@ -134,6 +134,13 @@ public:
 		return size >= sizeof(trueHd) && memcmp(payload, trueHd, 2) == 0 && memcmp(payload, trueHd, sizeof(trueHd)) != 0;
 	}
 
+	// looks for the sync word that every TrueHD stream repeats, for MAT that neither starts as expected nor holds PCM
+	static bool HasTrueHdSync(const uint8_t* payload, size_t size)
+	{
+		constexpr uint8_t sync[]{0xF8, 0x72, 0x6F, 0xBA};
+		return std::search(payload, payload + size, std::begin(sync), std::end(sync)) != payload + size;
+	}
+
 	/**
 	 * Probes a buffer of big endian IEC 61937 words for data bursts and copies their payload.
 	 * @param buf the words.

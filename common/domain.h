@@ -422,7 +422,6 @@ struct hdr_meta
 	}
 };
 
-// the peak brightness assumed for HDR that arrives without saying what it is
 // the speakers that Atmos objects are placed between, the value is the name without the dots
 enum speaker_layout : DWORD
 {
@@ -464,6 +463,7 @@ constexpr int pcmSourceByte(int k, int bytesPerSample)
 	return bytesPerSample > 2 ? bytesPerSample - 1 - k : k;
 }
 
+// the peak brightness assumed for HDR that arrives without saying what it is
 inline constexpr DWORD defaultAssumedPeakNits = 1000;
 inline constexpr DWORD minAssumedPeakNits = 100;
 inline constexpr DWORD maxAssumedPeakNits = 10000;

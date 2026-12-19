@@ -290,6 +290,14 @@ TEST(Iec61937Parser, TellsMatPcmFromTrueHdInMat)
 		pcm[3] = static_cast<uint8_t>(v);
 		EXPECT_TRUE(iec61937_parser::IsMatPcm(pcm, sizeof(pcm)));
 	}
+	EXPECT_FALSE(iec61937_parser::HasTrueHdSync(pcm, sizeof(pcm)));
+	pcm[16] = 0xF8;
+	pcm[17] = 0x72;
+	pcm[18] = 0x6F;
+	EXPECT_FALSE(iec61937_parser::HasTrueHdSync(pcm, sizeof(pcm)));
+	pcm[19] = 0xBA;
+	EXPECT_TRUE(iec61937_parser::HasTrueHdSync(pcm, sizeof(pcm)));
+	EXPECT_FALSE(iec61937_parser::HasTrueHdSync(pcm, 0));
 	trueHd[0] = 0;
 	EXPECT_FALSE(iec61937_parser::IsMatPcm(trueHd, sizeof(trueHd)));
 	EXPECT_FALSE(iec61937_parser::IsMatPcm(pcm, 3));

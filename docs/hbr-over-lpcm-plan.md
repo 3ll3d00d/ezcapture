@@ -207,13 +207,16 @@ What an Apple TV sends for Atmos, worked out from five recordings of two or more
 * The metadata has `06`, `4` and a 12 bit size, then an Evolution frame, the container TrueHD uses too. Payload 11 in it is standard Object Audio
   Metadata, read as the [oamd](https://github.com/harletty/oamd) and [truehdd](https://github.com/harletty/truehdd) crates do (Apache 2.0).
 * All of the recordings have 28 channels: a 7.1.4 bed (L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lrh Rrh) and 16 objects. The bed has been silent apart from the LFE.
-* Metadata comes every 512 samples, so some halves have none. `11 04 xx DC yy 40` says where it applies: 32 * (14 - `yy` >> 3) samples into the half.
+* Metadata comes every 512 samples, so some halves have none. `11 04 xx aa yy bb 04 01 42` says where it applies:
+  32 * (14 - (`yy` >> 3)) samples into the half. `aa`, the low 3 bits of `yy` and the high 2 of `bb` are fixed within a stream but differ between them:
+  `DC`, 1, `40` in three recordings, `FC`, 0, `40` in one and `0C`, 7, `C0` in one. Updates are then exactly 512 samples apart in all five.
 * harletty-bridge cannot read this, it needs a TrueHD start code in the MAT.
 
 Objects are placed with constant power between the front, side and back pairs, with the centre between the fronts, and between ear level and the height
 speakers if the layout has them, and moved over the ramp time in the
 metadata. Object size, zones, snap, distance, screen scaling and priority are ignored: none of the recordings use them. The log says
-`Atmos metadata that is not used` if a title does. When the sum is too loud for 24 bits a limiter that looks 5 ms ahead turns all of the channels down
+`Atmos metadata that is not used` if a title does, or if it has other kinds of element (`elements`), an offset for the whole payload (`offset`), a place
+below ear level (`below`) or no update time that is understood (`time`). When the sum is too loud for 24 bits a limiter that looks 5 ms ahead turns all of the channels down
 together, the log has a line for each 10 seconds that needed it, `Atmos turned down by`.
 
 ## Design reference: matrix and bridge

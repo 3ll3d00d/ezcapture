@@ -130,7 +130,15 @@ namespace
 		return w.bytes;
 	}
 
-	std::vector<uint8_t> Metadata(const std::vector<obj>& objects, int rampCode, int position)
+	// the bits around the time of an update, which differ between streams
+	struct time_bits
+	{
+		uint8_t fourth, low, sixth;
+	};
+
+	constexpr time_bits seenTimeBits[]{{0xDC, 1, 0x40}, {0xFC, 0, 0x40}, {0x0C, 7, 0xC0}};
+
+	std::vector<uint8_t> Metadata(const std::vector<obj>& objects, int rampCode, int position, time_bits t = seenTimeBits[0])
 	{
 		const auto oamd = Oamd(objects, rampCode);
 		bit_writer f;
@@ -145,7 +153,10 @@ namespace
 		f.put(0, 5);
 		f.put(0, 4);
 
-		std::vector<uint8_t> m{0x11, 0x04, 0x8C, 0xDC, static_cast<uint8_t>((14 - position / 32) << 3 | 1), 0x40, 0x80, 0x00};
+		std::vector<uint8_t> m{
+			0x11, 0x04, 0x8C, t.fourth, static_cast<uint8_t>((14 - position / 32) << 3 | t.low), t.sixth, 0x04, 0x01, 0x42,
+			0x11, 0x04, 0x8C, t.fourth, 0x80, 0x00
+		};
 		m.push_back(0x06);
 		m.push_back(static_cast<uint8_t>(0x40 | f.bytes.size() >> 8));
 		m.push_back(static_cast<uint8_t>(f.bytes.size()));
@@ -269,36 +280,40 @@ TEST(MatPcmDecoder, ObjectsGoToTheirPlace)
 
 TEST(MatPcmDecoder, MovesSmoothlyFromTheRightSample)
 {
-	const auto d = std::make_unique<mat_pcm_decoder>();
-	const auto left = Metadata({{0, 0, 0}}, 1, 0);
-	const auto right = Metadata({{62, 0, 0}}, 1, 384); // over 512 samples
-	const auto none = std::vector<uint8_t>{0x33, 0x82, 0x85};
-	const auto level = Level(1, 12, 8000);
-	std::vector<double> fl, fr;
-	for (const auto& b : {Burst(left, none, level), Burst(right, none, level), Burst(none, none, level)})
+	for (const auto& bits : seenTimeBits)
 	{
-		ASSERT_TRUE(d->Decode(b.data(), b.size()));
-		for (auto i = 0; i < 2 * half; ++i)
+		const auto d = std::make_unique<mat_pcm_decoder>();
+		const auto left = Metadata({{0, 0, 0}}, 1, 0, bits);
+		const auto right = Metadata({{62, 0, 0}}, 1, 384, bits); // over 512 samples
+		const auto none = std::vector<uint8_t>{0x33, 0x82, 0x85};
+		const auto level = Level(1, 12, 8000);
+		std::vector<double> fl, fr;
+		for (const auto& b : {Burst(left, none, level), Burst(right, none, level), Burst(none, none, level)})
 		{
-			fl.push_back(Sample(*d, i, FL));
-			fr.push_back(Sample(*d, i, FR));
+			ASSERT_TRUE(d->Decode(b.data(), b.size()));
+			for (auto i = 0; i < 2 * half; ++i)
+			{
+				fl.push_back(Sample(*d, i, FL));
+				fr.push_back(Sample(*d, i, FR));
+			}
 		}
-	}
-	constexpr auto from = mat_pcm_decoder::delay_samples;
-	EXPECT_NEAR(fl[from - 1], 0, 0.5);
-	EXPECT_NEAR(fl[from], 8000, 0.5);
-	constexpr auto move = from + 2 * half + 384;
-	EXPECT_NEAR(fl[move - 1], 8000, 0.5);
-	EXPECT_NEAR(fr[move - 1], 0, 0.5);
-	EXPECT_LT(fl[move], 8000);
-	// half way, which is in the second half of the burst
-	EXPECT_NEAR(fl[move + 255], 4000, 1);
-	EXPECT_NEAR(fr[move + 255], 4000, 1);
-	EXPECT_NEAR(fl[move + 511], 0, 0.5);
-	EXPECT_NEAR(fr[move + 511], 8000, 0.5);
-	for (size_t i = from + 1; i < fl.size(); ++i)
-	{
-		ASSERT_LT(std::abs(fl[i] - fl[i - 1]), 17) << i;
+		constexpr auto from = mat_pcm_decoder::delay_samples;
+		EXPECT_NEAR(fl[from - 1], 0, 0.5);
+		EXPECT_NEAR(fl[from], 8000, 0.5);
+		constexpr auto move = from + 2 * half + 384;
+		EXPECT_NEAR(fl[move - 1], 8000, 0.5);
+		EXPECT_NEAR(fr[move - 1], 0, 0.5);
+		EXPECT_LT(fl[move], 8000);
+		// half way, which is in the second half of the burst
+		EXPECT_NEAR(fl[move + 255], 4000, 1);
+		EXPECT_NEAR(fr[move + 255], 4000, 1);
+		EXPECT_NEAR(fl[move + 511], 0, 0.5);
+		EXPECT_NEAR(fr[move + 511], 8000, 0.5);
+		for (size_t i = from + 1; i < fl.size(); ++i)
+		{
+			ASSERT_LT(std::abs(fl[i] - fl[i - 1]), 17) << i;
+		}
+		EXPECT_EQ(d->UnusedFields(), 0u);
 	}
 }
 
@@ -462,6 +477,105 @@ TEST(MatPcmDecoder, TestTonesVisitEachChannelInTurn)
 		d->SetTestTones(false);
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
 		EXPECT_NEAR(Sample(*d, 500, FC), 8000, 0.5);
+	}
+}
+
+TEST(MatPcmDecoder, ChangesLayoutWhileTestTonesPlay)
+{
+	const auto m = Metadata({{31, 0, 0}}, 0, 0);
+	const auto b = Burst(m, m, Level(1, 12, 8000));
+	for (const auto& from : speakerLayouts)
+	{
+		for (const auto& to : speakerLayouts)
+		{
+			if (from.id == to.id) continue;
+			for (auto second = 0; second < from.channelCount; ++second)
+			{
+				const auto d = std::make_unique<mat_pcm_decoder>();
+				d->SetTestTones(true);
+				d->SetLayout(from.id);
+				for (auto n = 0; n < second * 50 + 10; ++n) ASSERT_TRUE(d->Decode(b.data(), b.size()));
+				d->SetLayout(to.id);
+				// starts again from the first channel
+				auto peak = 0.0;
+				for (auto n = 0; n < 5; ++n)
+				{
+					ASSERT_TRUE(d->Decode(b.data(), b.size()));
+					for (auto i = 0; i < 2 * half; ++i)
+					{
+						peak = std::max(peak, std::abs(Sample(*d, i, FL)));
+						for (auto c = 1; c < to.channelCount; ++c) ASSERT_EQ(Sample(*d, i, c), 0.0);
+					}
+				}
+				EXPECT_NEAR(peak, 3277, 10) << from.name << " " << to.name << " " << second;
+			}
+		}
+	}
+}
+
+TEST(MatPcmMetadata, LaterBlocksCanGoBackToTheDefaults)
+{
+	// one object in 3 blocks: a place, then the status that is tested, then "as the last block"
+	for (const auto inactive : {false, true})
+	{
+		bit_writer e;
+		e.put(0, 1);
+		e.put(0, 2);
+		e.put(2, 3); // 3 blocks
+		for (auto b = 0; b < 3; ++b) e.put(b << 2, 8);
+		e.put(1, 1);
+		e.put(0, 1); // active
+		e.put(0, 2);
+		e.put(1, 1);
+		e.put(62, 6);
+		e.put(62, 6);
+		e.put(0x1F, 5); // at the top
+		e.put(0, 1);
+		e.put(1, 4);
+		e.put(0, 2);
+		e.put(0, 1);
+		e.put(1, 1); // snap
+		e.put(0, 1);
+		e.put(inactive, 1);
+		if (!inactive)
+		{
+			e.put(2, 2); // gain as before
+			e.put(0, 2); // default place
+		}
+		e.put(0, 1);
+		e.put(0, 1);
+		e.put(1, 2); // gain
+		e.put(0, 2);
+		e.put(1, 1);
+		e.put(2, 2); // place as before
+		e.put(0, 1);
+
+		bit_writer w;
+		w.put(0, 2);
+		w.put(0, 5);
+		w.put(1, 1); // positions only
+		w.put(0, 1); // no LFE
+		w.put(0, 1);
+		w.put(1, 4);
+		w.put(1, 4);
+		ASSERT_LT(e.bytes.size(), 17u);
+		w.put(static_cast<uint32_t>(e.bytes.size() - 1), 4);
+		w.put(0, 1);
+		for (const auto b : e.bytes) w.put(b, 8);
+		const auto md = mat_pcm::read_oamd(w.bytes.data(), w.bytes.size());
+		ASSERT_TRUE(md.has_value());
+		ASSERT_EQ(md->updates.size(), 3u);
+		EXPECT_EQ(md->updates[0].objects[0].x, 1.0f);
+		EXPECT_EQ(md->updates[0].objects[0].z, 1.0f);
+		EXPECT_EQ(md->updates[1].objects[0].gain, inactive ? 0.0f : 1.0f);
+		for (const auto b : {1, 2})
+		{
+			EXPECT_EQ(md->updates[b].offset, b * 32);
+			EXPECT_EQ(md->updates[b].objects[0].x, 0.5f) << inactive << " " << b;
+			EXPECT_EQ(md->updates[b].objects[0].y, 0.5f) << inactive << " " << b;
+			EXPECT_EQ(md->updates[b].objects[0].z, 0.0f) << inactive << " " << b;
+		}
+		EXPECT_EQ(md->updates[2].objects[0].gain, 1.0f);
 	}
 }
 

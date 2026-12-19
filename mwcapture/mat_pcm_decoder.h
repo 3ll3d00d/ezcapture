@@ -123,10 +123,16 @@ namespace mat_pcm
 		UNUSED_SNAP = 4,
 		UNUSED_DISTANCE = 8,
 		UNUSED_SCREEN = 16,
-		UNUSED_ADDITIONAL = 32
+		UNUSED_ADDITIONAL = 32,
+		UNUSED_ELEMENTS = 64, // other kinds than objects, such as trim and more exact positions
+		UNUSED_OFFSET = 128, // of the whole payload
+		UNUSED_BELOW = 256, // a place below ear level
+		UNKNOWN_POSITION = 512 // not found where in the half it applies
 	};
 
-	constexpr const char* unused_field_names[]{"size", "zones", "snap", "distance", "screen", "additional"};
+	constexpr const char* unused_field_names[]{
+		"size", "zones", "snap", "distance", "screen", "additional", "elements", "offset", "below", "time"
+	};
 
 	struct object_metadata
 	{
@@ -224,6 +230,12 @@ namespace mat_pcm
 					}
 
 					const auto render = !info.active || inBed ? 0 : b == 0 ? 1 : r.get(2);
+					if (render == 0)
+					{
+						info.x = info.y = 0.5f;
+						info.z = 0.0f;
+						unused = 0;
+					}
 					if (render == 1 || render == 3)
 					{
 						const auto parts = render == 1 ? 15u : r.get(4);
@@ -289,7 +301,7 @@ namespace mat_pcm
 					auto& s = md.updates[b].objects[o];
 					s.gain = info.active && info.gainDb > -128 ? std::pow(10.0f, static_cast<float>(info.gainDb) / 20.0f) : 0.0f;
 					// what a silent object has does not matter
-					if (s.gain > 0.0f) md.unused |= unused;
+					if (s.gain > 0.0f) md.unused |= unused | (info.z < 0.0f ? UNUSED_BELOW : 0);
 					s.x = info.x;
 					s.y = info.y;
 					s.z = info.z;
@@ -365,6 +377,7 @@ namespace mat_pcm
 			const auto end = r.position() + size;
 			if (alternate) r.skip(4);
 			r.skip(1);
+			if (id != 1) md.unused |= UNUSED_ELEMENTS;
 			if (id == 1 && (!detail::read_objects(r, md) || r.position() > end)) return std::nullopt;
 			r.seek(end);
 		}
@@ -384,7 +397,7 @@ namespace mat_pcm
 			const auto id = r.get(5);
 			if (id == 0) break;
 			const auto hasOffset = r.flag();
-			if (hasOffset) r.variable(11, 2);
+			const auto offset = hasOffset ? r.variable(11, 2) : 0;
 			if (r.flag()) r.variable(11, 2); // duration
 			if (r.flag()) r.variable(2, 16); // group
 			if (r.flag()) r.skip(8); // codec data
@@ -401,7 +414,9 @@ namespace mat_pcm
 				// it need not start on a byte
 				std::vector<uint8_t> payload(size);
 				for (auto& b : payload) b = static_cast<uint8_t>(r.get(8));
-				return read_oamd(payload.data(), payload.size());
+				auto md = read_oamd(payload.data(), payload.size());
+				if (md && offset != 0) md->unused |= UNUSED_OFFSET;
+				return md;
 			}
 			r.skip(size * 8);
 		}
@@ -497,7 +512,13 @@ public:
 			{
 				return false;
 			}
-			if (metadata) QueueUpdates(*metadata, UpdatePosition(payload + pos, mBlocks.front().data - (payload + pos)));
+			if (metadata)
+			{
+				const auto position = UpdatePosition(payload + pos, mBlocks.front().data - (payload + pos));
+				// wrong by less than 10 ms without it
+				if (!position) mUnused |= mat_pcm::UNKNOWN_POSITION;
+				QueueUpdates(*metadata, position.value_or(0));
+			}
 			if (mChannels.size() != mBlocks.size())
 			{
 				return false;
@@ -536,6 +557,7 @@ public:
 		mPending.clear();
 		mRampLeft = 0;
 		mStarted = false;
+		mToneSample = 0;
 		mLimiter.Reset();
 		for (auto& d : mDelay) d.fill(0.0f);
 		mDelayPos = 0;
@@ -627,17 +649,19 @@ private:
 	}
 
 	// Updates come every 512 samples and a half is 480, so the place moves by 32 each time. It is sent as the number of 32s
-	// left before the last place in the half. Being wrong would move an update by less than 10 ms.
-	static int UpdatePosition(const uint8_t* data, ptrdiff_t bytes)
+	// left before the last place in the half. The bits around it (the 4th byte, the low 3 of the 5th and the high 2 of the 6th)
+	// are fixed within a stream but differ between streams.
+	static std::optional<int> UpdatePosition(const uint8_t* data, ptrdiff_t bytes)
 	{
-		for (ptrdiff_t i = 0; i + 5 < bytes; ++i)
+		for (ptrdiff_t i = 0; i + 8 < bytes; ++i)
 		{
-			if (data[i] == 0x11 && data[i + 1] == 0x04 && data[i + 3] == 0xDC && data[i + 5] == 0x40 && (data[i + 4] & 0x87) == 1)
+			if (data[i] == 0x11 && data[i + 1] == 0x04 && (data[i + 4] & 0x80) == 0 && (data[i + 5] & 0x3F) == 0
+				&& data[i + 6] == 0x04 && data[i + 7] == 0x01 && data[i + 8] == 0x42)
 			{
 				return std::max(0, 14 - (data[i + 4] >> 3)) * 32;
 			}
 		}
-		return 0;
+		return std::nullopt;
 	}
 
 	gains SpeakerGains(uint8_t speaker) const
@@ -826,7 +850,10 @@ private:
 			if (at < length)
 			{
 				auto channel = 0;
-				for (auto n = mToneSample / slot; !HasOutput(channel) || n-- > 0;) ++channel;
+				for (auto n = mToneSample / slot; channel < max_output_channels - 1; ++channel)
+				{
+					if (HasOutput(channel) && n-- == 0) break;
+				}
 				const auto frequency = channel == SUB ? 50.0f : 500.0f;
 				const auto shape = std::min({1.0f, static_cast<float>(at) / fade, static_cast<float>(length - at) / fade});
 				mMix[channel][i] = level * shape * std::sin(6.2831853f * frequency * static_cast<float>(at) / sample_rate);

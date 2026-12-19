@@ -227,6 +227,8 @@ HRESULT magewell_audio_capture_pin::OnThreadCreate()
 
 	memset(mCompressedBuffer, 0, sizeof(mCompressedBuffer));
 	mLostSince = 0;
+	// the player or the audio device may have changed
+	mRefusedLayout = SPEAKERS_7_1;
 	ResetHbr();
 
 	auto hChannel = mFilter->GetChannelHandle();
@@ -951,6 +953,7 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 			if (newAudioFormat.matSamples == 0)
 			{
 				newAudioFormat.codec = mDetectedCodec;
+				mMatActive = false;
 			}
 
 			// detect format changes
@@ -1340,6 +1343,12 @@ bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* ne
 		{
 			// there is no TrueHD in it, so no decoder downstream can play it
 			const auto decoded = DecodeMatPcm(newAudioFormat);
+			if (!decoded && mAudioFormat.matSamples == 0
+				&& iec61937_parser::HasTrueHdSync(mParser.Payload(), payloadSize))
+			{
+				// it does after all, with a start that is not known
+				return true;
+			}
 			mParser.PayloadSent();
 			return decoded;
 		}
@@ -1380,10 +1389,12 @@ void magewell_audio_capture_pin::LogMatStats()
 
 bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 {
-	if (mAudioFormat.matSamples == 0 && mMatFailures == 0)
+	if (!mMatActive)
 	{
-		// positions from before something else was played
+		// positions and failures from before something else was played
 		mMatDecoder.Reset();
+		mMatFailures = 0;
+		mMatActive = true;
 	}
 	const auto wantedLayout = mFilter->SpeakerLayout();
 	if (wantedLayout != mRefusedLayout)
@@ -1395,6 +1406,10 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 	mMatDecoder.SetTestTones(mFilter->SpeakerTest());
 	if (!mMatDecoder.Decode(mParser.Payload(), mParser.PayloadSize()))
 	{
+		if (mAudioFormat.matSamples == 0 && iec61937_parser::HasTrueHdSync(mParser.Payload(), mParser.PayloadSize()))
+		{
+			return false;
+		}
 		mMatFailures++;
 		#ifndef NO_LOGGING
 		if (mMatFailures == 1)
@@ -1409,7 +1424,7 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 		}
 		#endif
 		// half a second, one bad burst is only a click
-		if (mMatFailures == 25)
+		if (mMatFailures >= 25)
 		{
 			PublishStatusNote("Dolby MAT not decoded");
 		}
@@ -1452,6 +1467,7 @@ void magewell_audio_capture_pin::ResetHbr()
 	}
 	mHbrDecoder.Reset();
 	mHbrActive = false;
+	mMatActive = false;
 	mHbrStatus.RestartSearch();
 }
 

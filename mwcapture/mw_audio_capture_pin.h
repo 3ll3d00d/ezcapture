@@ -128,6 +128,8 @@ protected:
 	mat_pcm_decoder mMatDecoder;
 	// bursts in a row it could not decode
 	int mMatFailures{0};
+	// false until the first burst after something else
+	bool mMatActive{false};
 	// for the log
 	int mMatBursts{0};
 	uint32_t mMatUnusedFields{0};

@@ -459,6 +459,7 @@ receiveconnection:
 			{
 				ALLOCATOR_PROPERTIES props, actual, checkProps;
 				m_pAllocator->GetProperties(&props);
+				auto oldProps = props;
 				m_pAllocator->Decommit();
 				props.cbBuffer = newSize;
 				hr = m_pAllocator->SetProperties(&props, &actual);
@@ -504,6 +505,13 @@ receiveconnection:
 					            "[{}] Allocator did not commit update to {} bytes {} buffers [{:#08x}]",
 					            mLogData.prefix, props.cbBuffer, props.cBuffers, static_cast<unsigned long>(hr));
 					#endif
+				}
+				if (retVal != S_OK)
+				{
+					// the old format is still in use, so it must be able to get buffers
+					m_pAllocator->Decommit();
+					m_pAllocator->SetProperties(&oldProps, &actual);
+					m_pAllocator->Commit();
 				}
 			}
 		}
