@@ -199,14 +199,20 @@ Set it back to `0.0.0.0` and the Magewell port to 9474 on the property page if i
 
 On a PC without Visual Studio or the Magewell SDK (a fresh sandbox), tick "Install the debug builds", both filters:
 
-- [ ] The Prerequisites table has "Visual C++ debug runtime" and "Magewell debug library (SDK)", both "not installed",
-      "install yourself". The box below names the missing files, says where to get them, and warns about the files the
-      debug builds write
+- [ ] The Prerequisites table has "Visual C++ debug runtime" ("add the files") and "Magewell debug library (SDK)" ("add the
+      file"), both "not installed", with a "Choose the folder with the debug files..." button below. The box names the
+      missing files, says where to get them, and warns about the files the debug builds write
 - [ ] Blackmagic only: the Magewell debug library row and its advice are not shown
-- [ ] Finish offers the Magewell SDK and Visual Studio download pages
-- [ ] After installing, the error box lists only the two debug filters, the normal ones are registered
-- [ ] Copy the five DLLs listed in the README into the install folder and run setup again: both rows show a version and
-      "nothing", and Check shows both debug filters registered
+- [ ] Carry on without the files: a message says the two debug builds were copied but not registered, there is no error
+      box, and the normal filters are registered. Finish offers the Magewell SDK and Visual Studio download pages
+- [ ] Uninstall, put the five DLLs listed in the README in a folder and run setup again. Choosing a folder without them says
+      so. Choosing the right one shows a version and "will be copied" on both rows, and the button goes away
+- [ ] After that single run the DLLs are in the install folder and Check shows both debug filters registered
+- [ ] The same with the DLLs split over two folders, chosen one after the other
+- [ ] `/VERYSILENT /COMPONENTS="mw,bm" /TASKS="debug" /DEBUGDLLS="<folder>"` does the same without the wizard
+- [ ] Uninstall removes the DLLs setup copied
+- [ ] With a LibMWCaptured.dll older than the one in `mwsdk\VERSION` in System32, the row shows its version and "older, see
+      below", the box gives its path and version, and setup still tries to register the debug filter
 - [ ] Run setup again without the debug task: both `-debug.ax` files and both `.pdb` files are gone, and the debug filters
       are not registered
 

@@ -112,6 +112,12 @@ Source: "{#SrcDebug}\mwcapture.ax"; DestDir: "{app}"; DestName: "mwcapture-debug
 Source: "{#SrcDebug}\bmcapture.ax"; DestDir: "{app}"; DestName: "bmcapture-debug.ax"; Components: bm; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#SrcDebug}\mwcapture.pdb"; DestDir: "{app}"; Components: mw; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#SrcDebug}\bmcapture.pdb"; DestDir: "{app}"; Components: bm; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
+; the DLLs only the debug builds use cannot be bundled, these are copied from the folder the user picked, if any
+Source: "{code:DebugDllSource|msvcp140d.dll}"; DestDir: "{app}"; DestName: "msvcp140d.dll"; Components: mw bm; Tasks: debug; Check: CopyDebugDll('msvcp140d.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
+Source: "{code:DebugDllSource|vcruntime140d.dll}"; DestDir: "{app}"; DestName: "vcruntime140d.dll"; Components: mw bm; Tasks: debug; Check: CopyDebugDll('vcruntime140d.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
+Source: "{code:DebugDllSource|vcruntime140_1d.dll}"; DestDir: "{app}"; DestName: "vcruntime140_1d.dll"; Components: mw bm; Tasks: debug; Check: CopyDebugDll('vcruntime140_1d.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
+Source: "{code:DebugDllSource|ucrtbased.dll}"; DestDir: "{app}"; DestName: "ucrtbased.dll"; Components: mw bm; Tasks: debug; Check: CopyDebugDll('ucrtbased.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
+Source: "{code:DebugDllSource|LibMWCaptured.dll}"; DestDir: "{app}"; DestName: "LibMWCaptured.dll"; Components: mw; Tasks: debug; Check: CopyDebugDll('LibMWCaptured.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
 Source: "..\COPYING"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\mwsdk\RedistLicense.rtf"; DestDir: "{app}\licenses"; DestName: "MWCaptureRT-RedistLicense.rtf"; Components: mw; Flags: ignoreversion
 ; prerequisites, extracted and run on demand from PrepareToInstall
@@ -158,7 +164,7 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 SelectTasksDesc=Do you want the trace builds, the debug builds or the firewall rules?
 
 [CustomMessages]
-TraceExplain=The trace builds are a second copy of each filter that writes a detailed log to your Windows temp folder. They are registered under their own names, e.g. "Magewell Pro Capture (Trace)", so in your player you choose which one to use. Use them when diagnosing a problem or when asked for a log in a bug report.%n%nThe debug builds are a third copy, e.g. "Magewell Pro Capture (Debug)", for use with a debugger. They are slower, record the captured audio to disk and need software that setup cannot install, which the Prerequisites page lists.%n%nThe firewall rules let Home Assistant, Prometheus or a browser on another PC reach the filter's web API and metrics endpoint, both of which stay off until you enable them on the property page. They open TCP ports 9474 and 9464 (Magewell), 9475 and 9465 (Blackmagic) on private networks, to the local subnet only.%n%nYou can change any of these later by running this installer again.
+TraceExplain=The trace builds are a second copy of each filter that writes a detailed log to your Windows temp folder. They are registered under their own names, e.g. "Magewell Pro Capture (Trace)", so in your player you choose which one to use. Use them when diagnosing a problem or when asked for a log in a bug report.%n%nThe debug builds are a third copy, e.g. "Magewell Pro Capture (Debug)", for use with a debugger. They are slower, record the captured audio to disk and need files that setup cannot include, the Prerequisites page lists them and lets you pick a folder to copy them from.%n%nThe firewall rules let Home Assistant, Prometheus or a browser on another PC reach the filter's web API and metrics endpoint, both of which stay off until you enable them on the property page. They open TCP ports 9474 and 9464 (Magewell), 9475 and 9465 (Blackmagic) on private networks, to the local subnet only.%n%nYou can change any of these later by running this installer again.
 
 [Code]
 const
@@ -200,6 +206,9 @@ var
   HeaderName, HeaderInstalled, HeaderTodo: TNewStaticText;
   RowName, RowInstalled, RowTodo: array[0..7] of TNewStaticText;
   VcCheck, MwCheck: TNewCheckBox;
+  DebugDllButton: TNewButton;
+  { the folder picked for each of DebugDllNames, empty if it has not been found in one }
+  PickedDebugDirs: array[0..4] of String;
   ManualLabel: TNewStaticText;
   ManualMemo: TNewMemo;
   DeclinedVc, DeclinedMw, RefreshingPrereqs: Boolean;
@@ -433,9 +442,19 @@ begin
   Result := WizardIsTaskSelected('debug');
 end;
 
-{ where a DLL only the debug builds use would be loaded from: the filter's own folder, for copies put there by hand, or
-  System32. Empty if it is in neither. }
-function DebugDll(const Name: String): String;
+{ the DLLs only the debug builds use, Microsoft's debug runtime then the debug version of the Magewell library }
+function DebugDllNames: TArrayOfString;
+begin
+  SetArrayLength(Result, 5);
+  Result[0] := 'msvcp140d.dll';
+  Result[1] := 'vcruntime140d.dll';
+  Result[2] := 'vcruntime140_1d.dll';
+  Result[3] := 'ucrtbased.dll';
+  Result[4] := 'LibMWCaptured.dll';
+end;
+
+{ where a debug DLL is loaded from now: the filter's own folder, or System32. Empty if it is in neither. }
+function InstalledDebugDll(const Name: String): String;
 begin
   Result := AddBackslash(WizardDirValue) + Name;
   if not FileExists(Result) then
@@ -444,17 +463,81 @@ begin
     Result := '';
 end;
 
+{ false if there is no DLL, or it is a Magewell library older than the SDK the filter is built against. An older one may
+  still work, registering the filter is the real test, so this only decides on advice and whether a picked copy is better. }
+function DebugDllCurrent(const Name, Path: String): Boolean;
+var
+  Installed, Bundled: Int64;
+begin
+  Result := Path <> '';
+  if Result and (Name = 'LibMWCaptured.dll') then
+  begin
+    StrToVersion('{#MwRuntimeVersion}', Bundled);
+    Result := GetPackedVersion(Path, Installed) and (ComparePackedVersion(Installed, Bundled) >= 0);
+  end;
+end;
+
+{ the copy of a debug DLL in a folder the user picked, empty if there is none or it is no better than the one installed }
+function DebugDllSource(Name: String): String;
+var
+  Names: TArrayOfString;
+  I: Integer;
+  Installed: String;
+begin
+  Result := '';
+  Installed := InstalledDebugDll(Name);
+  if DebugDllCurrent(Name, Installed) then
+    Exit;
+  Names := DebugDllNames;
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if (Names[I] = Name) and (PickedDebugDirs[I] <> '') then
+      Result := AddBackslash(PickedDebugDirs[I]) + Name;
+  if (Installed <> '') and not DebugDllCurrent(Name, Result) then
+    Result := '';
+end;
+
+function CopyDebugDll(Name: String): Boolean;
+var
+  Source: String;
+begin
+  Source := DebugDllSource(Name);
+  Result := (Source <> '') and (CompareText(Source, AddBackslash(WizardDirValue) + Name) <> 0);
+end;
+
+{ remembers which debug DLLs are in Dir and returns how many there are. They can come from more than one folder, so ones
+  found earlier are kept. }
+function PickDebugDlls(const Dir: String): Integer;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := 0;
+  Names := DebugDllNames;
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if FileExists(AddBackslash(Dir) + Names[I]) then
+    begin
+      PickedDebugDirs[I] := Dir;
+      Result := Result + 1;
+    end;
+end;
+
+{ where a debug DLL will be loaded from once setup has finished, or for one setup is about to copy, where it is now.
+  Empty if there is none. }
+function DebugDll(const Name: String): String;
+begin
+  Result := DebugDllSource(Name);
+  if Result = '' then
+    Result := InstalledDebugDll(Name);
+end;
+
 { the files of Microsoft's debug runtime that are missing, separated by commas }
 function MissingVcDebugDlls: String;
 var
-  Names: array[0..3] of String;
+  Names: TArrayOfString;
   I: Integer;
 begin
-  Names[0] := 'msvcp140d.dll';
-  Names[1] := 'vcruntime140d.dll';
-  Names[2] := 'vcruntime140_1d.dll';
-  Names[3] := 'ucrtbased.dll';
   Result := '';
+  Names := DebugDllNames;
   for I := 0 to 3 do
     if DebugDll(Names[I]) = '' then
     begin
@@ -471,33 +554,46 @@ end;
 
 { the debug Magewell filter links to the debug version of the Magewell library, which is only in the Magewell SDK }
 function NeedMwDebug: Boolean;
-var
-  Installed, Bundled: Int64;
 begin
-  StrToVersion('{#MwRuntimeVersion}', Bundled);
-  Result := WantDebug and WizardIsComponentSelected('mw') and
-    ((not GetPackedVersion(DebugDll('LibMWCaptured.dll'), Installed)) or (ComparePackedVersion(Installed, Bundled) < 0));
+  Result := WantDebug and WizardIsComponentSelected('mw') and (DebugDll('LibMWCaptured.dll') = '');
+end;
+
+{ there is one, but it is older than the SDK the filter is built against }
+function MwDebugOlder: Boolean;
+begin
+  Result := WantDebug and WizardIsComponentSelected('mw') and not NeedMwDebug and
+    not DebugDllCurrent('LibMWCaptured.dll', DebugDll('LibMWCaptured.dll'));
 end;
 
 { things the user has to sort out themselves, empty if there is nothing to do }
 function ManualSteps: String;
 var
   V: Int64;
+  S: String;
 begin
   Result := '';
   if NeedVcDebug then
     Result := Result + Bullet('Debug builds: Microsoft''s debug runtime is missing (' + MissingVcDebugDlls + '). ' +
       'Microsoft do not allow it to be bundled. Either install Visual Studio with the "Desktop development with C++" ' +
-      'workload on this PC, or copy those files into ' + WizardDirValue + ' from a PC that has it (they are in its ' +
-      'C:\Windows\System32). Use an up to date Visual Studio. The debug builds cannot be registered without them.');
+      'workload on this PC, or copy those files from C:\Windows\System32 of a PC that has it. Use an up to date Visual Studio.');
   if NeedMwDebug then
-    Result := Result + Bullet('Debug builds: the Magewell debug library (LibMWCaptured.dll) {#MwRuntimeVersion} or later is ' +
-      'missing. The Magewell runtime does not include it. Either install the Magewell Capture SDK from ' +
-      'https://www.magewell.com/sdk, or copy the file into ' + WizardDirValue + ' from the C:\Windows\System32 folder of ' +
-      'a PC that has the SDK. The Magewell debug build cannot be registered without it.');
+    Result := Result + Bullet('Debug builds: the Magewell debug library (LibMWCaptured.dll) is missing. The Magewell runtime ' +
+      'does not include it. Either install the Magewell Capture SDK from https://www.magewell.com/sdk on this PC, or copy the ' +
+      'file from C:\Windows\System32 of a PC that has it.');
+  if MwDebugOlder then
+  begin
+    S := 'an unknown version';
+    if GetPackedVersion(DebugDll('LibMWCaptured.dll'), V) then
+      S := 'version ' + VersionString(V);
+    Result := Result + Bullet('Debug builds: ' + DebugDll('LibMWCaptured.dll') + ' is ' + S + ', the debug build is built ' +
+      'against {#MwRuntimeVersion}. Setup uses it anyway. If the Magewell debug build cannot be registered or misbehaves, ' +
+      'update the Magewell Capture SDK from https://www.magewell.com/sdk, or choose a folder with a newer copy.');
+  end;
   if NeedVcDebug or NeedMwDebug then
-    Result := Result + Bullet('Debug builds: run this installer again once the missing files are there, it then ' +
-      'registers the debug builds.');
+    Result := Result + Bullet('Debug builds: if you have copies of the files, put them in any folder and choose it with ' +
+      'the button above, setup then copies them for you. If you install the software instead, go back a page and forward ' +
+      'again to check for it. If you carry on without a missing file, the debug builds that need it are copied but not ' +
+      'registered, run this installer again when you have it.');
   if WantDebug and WizardIsComponentSelected('mw') then
     Result := Result + Bullet('Debug builds: while it is in use the Magewell debug build writes all the audio it captures to ' +
       'audio_cap-*.raw in your temp folder, up to 22 GB an hour. Delete the files when you have finished.');
@@ -609,6 +705,12 @@ begin
   MwCheck := NewInstallCheck;
   MwCheck.Caption := 'Install {#MwRuntimeVersion}';
 
+  DebugDllButton := TNewButton.Create(PrereqPage);
+  DebugDllButton.Parent := PrereqPage.Surface;
+  DebugDllButton.Caption := 'Choose the folder with the debug files...';
+  DebugDllButton.Width := WizardForm.CalculateButtonWidth([DebugDllButton.Caption]);
+  DebugDllButton.Height := WizardForm.NextButton.Height;
+
   ManualLabel := TNewStaticText.Create(PrereqPage);
   ManualLabel.Parent := PrereqPage.Surface;
   ManualLabel.Caption := 'Things you need to check or do yourself:';
@@ -652,6 +754,14 @@ begin
   RowInstalled[Row].Top := TextTop;
   RowTodo[Row].Top := TextTop;
   Top := Top + RowHeight + ScaleY(6);
+end;
+
+function DebugTodo(const Name: String): String;
+begin
+  if CopyDebugDll(Name) then
+    Result := 'will be copied'
+  else
+    Result := 'nothing';
 end;
 
 procedure RefreshPrereqPage;
@@ -713,24 +823,33 @@ begin
     ShowRow(RowLav, True, 'not registered', 'depends on player', nil, Top);
 
   if NeedVcDebug then
-    ShowRow(RowVcDebug, WantDebug, 'not installed', 'install yourself', nil, Top)
+    ShowRow(RowVcDebug, WantDebug, 'not installed', 'add the files', nil, Top)
   else
   begin
     if GetPackedVersion(DebugDll('msvcp140d.dll'), V) then
       S := VersionString(V)
     else
       S := 'installed';
-    ShowRow(RowVcDebug, WantDebug, S, 'nothing', nil, Top);
+    ShowRow(RowVcDebug, WantDebug, S, DebugTodo('msvcp140d.dll'), nil, Top);
   end;
 
   if GetPackedVersion(DebugDll('LibMWCaptured.dll'), V) then
     S := VersionString(V)
   else
-    S := 'not installed';
+    S := 'unknown version';
   if NeedMwDebug then
-    ShowRow(RowMwDebug, Mw and WantDebug, S, 'install yourself', nil, Top)
+    ShowRow(RowMwDebug, Mw and WantDebug, 'not installed', 'add the file', nil, Top)
+  else if MwDebugOlder then
+    ShowRow(RowMwDebug, Mw and WantDebug, S, 'older, see below', nil, Top)
   else
-    ShowRow(RowMwDebug, Mw and WantDebug, S, 'nothing', nil, Top);
+    ShowRow(RowMwDebug, Mw and WantDebug, S, DebugTodo('LibMWCaptured.dll'), nil, Top);
+
+  DebugDllButton.Visible := NeedVcDebug or NeedMwDebug or MwDebugOlder;
+  if DebugDllButton.Visible then
+  begin
+    DebugDllButton.Top := Top;
+    Top := Top + DebugDllButton.Height;
+  end;
 
   ManualLabel.Top := Top + ScaleY(10);
   ManualMemo.Top := ManualLabel.Top + ManualLabel.Height + ScaleY(4);
@@ -754,6 +873,18 @@ begin
   ManualMemo.Text := ManualSteps;
   if ManualMemo.Text = '' then
     ManualMemo.Text := 'Nothing.';
+end;
+
+procedure DebugDllButtonClick(Sender: TObject);
+var
+  Dir: String;
+begin
+  Dir := ExpandConstant('{src}');
+  if not BrowseForFolder('Choose the folder that has the debug files.', Dir, False) then
+    Exit;
+  if PickDebugDlls(Dir) = 0 then
+    MsgBox('None of the debug files are in ' + Dir + '.', mbError, MB_OK);
+  RefreshPrereqPage;
 end;
 
 { --- remote access: turns on the web API and Prometheus metrics, and makes the web API token --- }
@@ -1015,6 +1146,10 @@ begin
   CreatePrereqPage;
   VcCheck.OnClick := @PrereqCheckClick;
   MwCheck.OnClick := @PrereqCheckClick;
+  DebugDllButton.OnClick := @DebugDllButtonClick;
+  { for silent installs }
+  if ExpandConstant('{param:DebugDlls}') <> '' then
+    Log(Format('Found %d debug DLLs in %s', [PickDebugDlls(ExpandConstant('{param:DebugDlls}')), ExpandConstant('{param:DebugDlls}')]));
   CreateRemotePage;
 end;
 
@@ -1186,6 +1321,13 @@ begin
     Result := Result and WantDebug;
 end;
 
+{ whether everything a debug filter needs to load is there, always true for the others }
+function DebugDllsPresent(const FileName: String): Boolean;
+begin
+  Result := (Pos('-debug', FileName) = 0) or ((MissingVcDebugDlls = '') and
+    ((Pos('mwcapture', FileName) <> 1) or (DebugDll('LibMWCaptured.dll') <> '')));
+end;
+
 function RegSvr(const Params, Path: String): Integer;
 var
   Code: Integer;
@@ -1212,7 +1354,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Names: TArrayOfString;
   I: Integer;
-  Path, Failed, Build: String;
+  Path, Failed, Waiting, Build: String;
 begin
   Names := Filters;
   if CurStep = ssInstall then
@@ -1238,11 +1380,14 @@ begin
   else if CurStep = ssPostInstall then
   begin
     Failed := '';
+    Waiting := '';
     for I := 0 to GetArrayLength(Names) - 1 do
     begin
       Path := ExpandConstant('{app}\') + Names[I];
       if FilterSelected(Names[I]) and FileExists(Path) then
-        if RegSvr('/s', Path) <> 0 then
+        if not DebugDllsPresent(Names[I]) then
+          Waiting := Waiting + '  ' + Names[I] + #13#10
+        else if RegSvr('/s', Path) <> 0 then
           Failed := Failed + '  ' + Names[I] + #13#10;
     end;
     if UseAvx2 then
@@ -1261,8 +1406,12 @@ begin
     if Failed <> '' then
       SuppressibleMsgBox('These filters were installed but could not be registered:' + #13#10#13#10 + Failed + #13#10 +
         'This usually means a prerequisite is missing (the Visual C++ runtime, or the Magewell runtime for mwcapture). ' +
-        'The debug builds also need Microsoft''s debug runtime, and LibMWCaptured.dll from the Magewell SDK for mwcapture. ' +
-        'Install it, then run this installer again.', mbError, MB_OK, IDOK);
+        'For a debug build, check that its debug files are the 64 bit ones and up to date. ' +
+        'Fix that, then run this installer again.', mbError, MB_OK, IDOK);
+    if Waiting <> '' then
+      SuppressibleMsgBox('These debug builds were copied but not registered, as the files they need are still missing:' + #13#10#13#10 +
+        Waiting + #13#10 + 'Everything else is ready to use. When you have the files, run this installer again ' +
+        'and choose their folder on the Prerequisites page.', mbInformation, MB_OK, IDOK);
   end;
 end;
 

@@ -92,8 +92,14 @@ The debug builds need files that the installer is not able to include. Its Prere
 | both | `msvcp140d.dll`, `vcruntime140d.dll`, `vcruntime140_1d.dll`, `ucrtbased.dll` | Visual Studio with the **Desktop development with C++** workload |
 | Magewell | `LibMWCaptured.dll` | the [Magewell Capture SDK](https://www.magewell.com/sdk), not the runtime the installer includes |
 
-Install those on the PC, or copy the files from `C:\Windows\System32` of a PC that has them into the ezcapture install
-folder. Then run the installer again, as it can only register the debug builds once the files are there.
+If they are already in `C:\Windows\System32` there is nothing to do, setup uses them from there. Otherwise install them, or
+copy the files from `C:\Windows\System32` of a PC that has them into any folder and choose that folder with the button on the
+Prerequisites page. Setup copies the missing ones next to the filters and registers the debug builds in the same run. For a
+silent install pass the folder as `/DEBUGDLLS="D:\debug files"`. Setup warns about a
+`LibMWCaptured.dll` older than the SDK the filter is built against, but still tries to use it.
+
+If you carry on without the files, the normal filters work but the debug builds are not registered. Run the installer again
+when you have the files.
 
 * **They write to disk all the time.** The Magewell one saves all the audio it captures to `%TEMP%\audio_cap-*.raw`, up to
   22 GB an hour. The Blackmagic one saves every 60th frame of 10 bit RGB video to `%TEMP%`. Delete the files afterwards.
