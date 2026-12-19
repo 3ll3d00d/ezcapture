@@ -3,8 +3,8 @@
 Builds the ezcapture installer with Inno Setup 7.
 
 .DESCRIPTION
-Needs the mwcapture.ax and bmcapture.ax builds from the Release, ReleaseNoArch, ReleaseTrace and
-ReleaseTraceNoArch configurations. By default they are read from x64\<config>; pass -StageDir to
+Needs the mwcapture.ax and bmcapture.ax builds from the Release, ReleaseNoArch, ReleaseTrace,
+ReleaseTraceNoArch and Debug configurations, and the .pdb files of the Debug one. By default they are read from x64\<config>; pass -StageDir to
 read them from <StageDir>\msbuild-<config> instead (the layout CI artifacts download into).
 
 Downloads the latest VC++ x64 redistributable into installer\deps if it is not already there.
@@ -38,11 +38,13 @@ if (-not $Iscc) {
 $numeric = if ($Version -match '^(\d+)\.(\d+)\.(\d+)') { "$($Matches[1]).$($Matches[2]).$($Matches[3]).0" } else { '0.0.0.0' }
 
 $sources = @{}
-foreach ($cfg in 'Release', 'ReleaseNoArch', 'ReleaseTrace', 'ReleaseTraceNoArch') {
+foreach ($cfg in 'Release', 'ReleaseNoArch', 'ReleaseTrace', 'ReleaseTraceNoArch', 'Debug') {
     $dir = if ($StageDir) { Join-Path $StageDir "msbuild-$cfg" } else { Join-Path $root "x64\$cfg" }
     $dir = (Resolve-Path $dir).Path
-    foreach ($ax in 'mwcapture.ax', 'bmcapture.ax') {
-        if (-not (Test-Path (Join-Path $dir $ax))) { throw "missing $ax in $dir" }
+    $files = @('mwcapture.ax', 'bmcapture.ax')
+    if ($cfg -eq 'Debug') { $files += 'mwcapture.pdb', 'bmcapture.pdb' }
+    foreach ($file in $files) {
+        if (-not (Test-Path (Join-Path $dir $file))) { throw "missing $file in $dir" }
     }
     $sources[$cfg] = $dir
 }
@@ -67,6 +69,7 @@ Write-Host "VC++ redistributable $((Get-Item $redist).VersionInfo.FileVersion)"
     "--define=SrcReleaseNoArch=$($sources['ReleaseNoArch'])" `
     "--define=SrcReleaseTrace=$($sources['ReleaseTrace'])" `
     "--define=SrcReleaseTraceNoArch=$($sources['ReleaseTraceNoArch'])" `
+    "--define=SrcDebug=$($sources['Debug'])" `
     (Join-Path $here 'ezcapture.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 

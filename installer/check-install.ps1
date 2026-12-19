@@ -22,8 +22,10 @@ if (Test-Path $dir) {
 $filters = [ordered]@{
     'Magewell Pro Capture'         = '4E3B0A92-2476-4016-81F0-201F19F6FBAE'
     'Magewell Pro Capture (Trace)' = '9E53337D-9E32-40B4-AD39-B8525CDECD45'
+    'Magewell Pro Capture (Debug)' = '5CBA12FE-F219-45B4-AF6A-4BDEC9BD58C6'
     'Blackmagic Capture'           = '64116B3A-1E04-4CA7-BCFE-F42A0CE7BF16'
     'Blackmagic Capture (Trace)'   = '1BCB1E63-505B-4E66-ABEB-95913C7B081D'
+    'Blackmagic Capture (Debug)'   = 'B653595C-A17D-4548-A265-D5153F55428C'
 }
 foreach ($name in $filters.Keys) {
     $k = "Registry::HKEY_CLASSES_ROOT\CLSID\{$($filters[$name])}\InprocServer32"
@@ -82,6 +84,11 @@ $mwDriver = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96
 Show 'Magewell Pro Capture driver' $(if ($mwDriver) { "$($mwDriver.DriverVersion) ($($mwDriver.DriverDesc))" } elseif (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\ProCapture') { 'installed, no card bound' } else { 'not installed' })
 $mw = Get-Item "$env:windir\System32\LibMWCapture.dll"
 Show 'Magewell runtime' $(if ($mw) { $mw.VersionInfo.FileVersion } else { 'not installed' })
+# only the debug builds need these, from the install folder or System32
+foreach ($dll in 'msvcp140d.dll', 'vcruntime140d.dll', 'vcruntime140_1d.dll', 'ucrtbased.dll', 'LibMWCaptured.dll') {
+    $f = Get-Item "$dir\$dll", "$env:windir\System32\$dll" | Select-Object -First 1
+    Show "Debug: $dll" $(if ($f) { "$($f.VersionInfo.FileVersion) ($($f.DirectoryName))" } else { 'not found' })
+}
 Show 'Blackmagic Desktop Video' $(if (Test-Path 'Registry::HKEY_CLASSES_ROOT\CLSID\{BA6C6F44-6DA5-4DCE-94AA-EE2D1372A676}') { 'installed' } else { 'not installed' })
 Show 'LAV Audio (system-wide)' $(if (Test-Path 'Registry::HKEY_CLASSES_ROOT\CLSID\{E8E73B6B-4CB3-44A4-BE99-4F7BCB96E491}') { 'registered' } else { 'not registered' })
 Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint f);'

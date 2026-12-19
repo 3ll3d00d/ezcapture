@@ -25,7 +25,7 @@ Note that such live updates to audio and video formats rely on the downstream fi
 
 ## Use with old CPUs
 
-The installer picks the right build automatically. If installing from the zips and your CPU does not support AVX2, download the `-noarch` variant only.
+The installer picks the right build automatically.
 
 ## Installation
 
@@ -33,7 +33,8 @@ The installer picks the right build automatically. If installing from the zips a
 
 Download `ezcapture-<version>-setup.exe` from https://github.com/3ll3d00d/ezcapture/releases and run it. It
 
-* asks which filters to install (Magewell, Blackmagic or both) and whether to add the trace builds alongside them.
+* asks which filters to install (Magewell, Blackmagic or both) and whether to add the trace or
+  [debug](#debug-builds) builds alongside them.
   For Magewell it also asks whether you have Pro Capture (PCIe) cards, USB Capture devices or both, ticking the ones
   Windows has seen on this PC, as they need different things from Magewell: Pro Capture cards need the Pro Capture
   driver, USB Capture devices use the Windows driver but need the USB Capture Utility and current firmware
@@ -53,25 +54,15 @@ Running it again upgrades, or changes which filters are installed. It can be rem
 The installed version is shown in Installed apps, in `version.txt` in the install folder (`C:\Program Files\ezcapture`
 by default), under `HKLM\Software\ezcapture` and in the footer of the filter's property page.
 
-If you previously registered a filter from a zip, the installer re-registers the same filter from its own folder,
-so the old copy is no longer used and can be deleted.
+The setup program is the only download, releases no longer have zips. If you previously registered a filter from a zip,
+the installer re-registers the same filter from its own folder, so the old copy is no longer used and can be deleted.
 
 Silent installs are supported, e.g. `ezcapture-1.0.0-setup.exe /VERYSILENT /COMPONENTS="mw,mw\pro,bm" /TASKS="trace"`.
+The tasks are `trace`, `debug` and `firewall`.
 The components are `mw` (the Magewell filter), `mw\pro` (Pro Capture cards), `mw\usb` (USB Capture devices) and `bm`
 (the Blackmagic filter); `mw` without either of the others is treated as both.
 
-### Manual Installation
-
-The zips on the releases page can still be installed by hand as follows.
-
-#### Magewell
-
-* Download the latest release from https://github.com/3ll3d00d/ezcapture/releases & unzip to some directory
-* Execute MWCaptureRT.exe
-* Open an admin cmd prompt in the directory
-* Register the filter using `regsvr32`, e.g. `regsvr32 mwcapture.ax` or `regsvr32 mwcapture-trace.ax`
-
-##### If using USB Capture Cards
+### Magewell USB Capture cards
 
 Install the [USB Capture Utility](https://www.magewell.com/products/usb-capture-hdmi-4k-plus#detail_firmware)
 
@@ -89,12 +80,25 @@ Install the [USB Capture Utility](https://www.magewell.com/products/usb-capture-
 
 See the [p38 of the manual](https://www.magewell.com/files/documents/User_Manual/USB-Capture-Utility-V3-user-manual_en_US.pdf) for details.
 
-#### Blackmagic
+### Debug builds
 
-* Download the latest release from https://github.com/3ll3d00d/ezcapture/releases & unzip to some directory
-* Download the latest Desktop Video installer from https://www.blackmagicdesign.com/nl/support/family/capture-and-playback and install it
-* Open an admin cmd prompt in the directory
-* Register the filter using `regsvr32`, e.g. `regsvr32 bmcapture.ax` or `regsvr32 bmcapture-trace.ax`
+For developers. Tick **Install the debug builds** to add `Magewell Pro Capture (Debug)` and `Blackmagic Capture (Debug)`,
+with their symbols (`.pdb`), next to the normal filters. To diagnose a problem use the trace builds instead, they need nothing extra.
+
+The debug builds need files that the installer is not able to include. Its Prerequisites page shows which are missing:
+
+| Needed by | Files | Comes with |
+|---|---|---|
+| both | `msvcp140d.dll`, `vcruntime140d.dll`, `vcruntime140_1d.dll`, `ucrtbased.dll` | Visual Studio with the **Desktop development with C++** workload |
+| Magewell | `LibMWCaptured.dll` | the [Magewell Capture SDK](https://www.magewell.com/sdk), not the runtime the installer includes |
+
+Install those on the PC, or copy the files from `C:\Windows\System32` of a PC that has them into the ezcapture install
+folder. Then run the installer again, as it can only register the debug builds once the files are there.
+
+* **They write to disk all the time.** The Magewell one saves all the audio it captures to `%TEMP%\audio_cap-*.raw`, up to
+  22 GB an hour. The Blackmagic one saves every 60th frame of 10 bit RGB video to `%TEMP%`. Delete the files afterwards.
+* They are much slower than the normal builds, so expect dropped frames at high resolutions and rates.
+* They need a CPU with AVX2, the installer does not offer them otherwise.
 
 ### Tested On
 

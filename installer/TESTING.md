@@ -29,7 +29,7 @@ Notes:
 | Welcome              | "ezcapture 0.0.0-ci.64", no "currently installed" sentence                               |
 | Destination          | `C:\Program Files\ezcapture`                                                             |
 | Components           | Types: both / Magewell only / Blackmagic only / Custom. Magewell filter has two sub-items, Pro Capture (PCIe) and USB Capture. On a PC where Windows has seen a Magewell device only that family is ticked (type becomes Custom), with none seen both are ticked. Unticking both sub-items leaves the Magewell filter ticked. Unticking both filters and pressing Next gives "Select at least one filter" |
-| Tasks                | Trace and firewall explanation (mentions Prometheus and ports 9474/9464/9475/9465) is fully readable, not clipped or overlapping the task boxes. "Install the trace builds" is unticked, "Allow the web API and Prometheus metrics through Windows Firewall" is ticked |
+| Tasks                | Trace, debug and firewall explanation (mentions Prometheus and ports 9474/9464/9475/9465) is fully readable, not clipped or overlapping the task boxes. "Install the trace builds" and "Install the debug builds" are unticked, "Allow the web API and Prometheus metrics through Windows Firewall" is ticked |
 | Remote access        | Both boxes match the current property page settings. "Listen on" lists 0.0.0.0, this PC's LAN address(es) and 127.0.0.1, and shows the address in use (0.0.0.0 if none set). The token box shows the existing token with "setup keeps it", or a new 32 hex digit token. Unticking both greys out the address, unticking the web API greys out the token |
 | Prerequisites        | A table with columns Dependency / Installed / To do: Visual C++ runtime, Magewell capture runtime, Magewell Pro Capture driver (the version Check shows, e.g. 1.3.0.4437, only if Pro Capture is ticked), Magewell USB Capture Utility (its version or "not found", only if USB Capture is ticked), Blackmagic Desktop Video, LAV Filters, each with its installed version. Current ones say "nothing". Rows line up and nothing is clipped. The box below lists Desktop Video and LAV Filters if missing, or "Nothing." |
 | Ready                | Version, Build "AVX2 optimised" (or no-arch on an older CPU), both components, the trace and firewall tasks, the remote access choices, no prerequisites to install |
@@ -195,10 +195,30 @@ Set it back to `0.0.0.0` and the Magewell port to 9474 on the property page if i
 - [ ] Delete the `webToken` value under `HKCU\Software\3ll3d00d\MWCapture`, reopen the property page and click
       **New Token**: it makes a token without asking to replace one
 
-## 10. Release build
+## 10. Debug builds
+
+On a PC without Visual Studio or the Magewell SDK (a fresh sandbox), tick "Install the debug builds", both filters:
+
+- [ ] The Prerequisites table has "Visual C++ debug runtime" and "Magewell debug library (SDK)", both "not installed",
+      "install yourself". The box below names the missing files, says where to get them, and warns about the files the
+      debug builds write
+- [ ] Blackmagic only: the Magewell debug library row and its advice are not shown
+- [ ] Finish offers the Magewell SDK and Visual Studio download pages
+- [ ] After installing, the error box lists only the two debug filters, the normal ones are registered
+- [ ] Copy the five DLLs listed in the README into the install folder and run setup again: both rows show a version and
+      "nothing", and Check shows both debug filters registered
+- [ ] Run setup again without the debug task: both `-debug.ax` files and both `.pdb` files are gone, and the debug filters
+      are not registered
+
+On a PC whose CPU lacks AVX2 (optional):
+
+- [ ] "Install the debug builds" is not offered
+
+## 11. Release build
 
 After tagging a release:
 
-- [ ] The release has `ezcapture-<tag>-setup.exe` next to the zips
+- [ ] The release has `ezcapture-<tag>-setup.exe` and nothing else (apart from GitHub's source archives)
+- [ ] The workflow run has no artifacts left
 - [ ] Properties > Details of the setup exe shows the product version `<tag>`
 - [ ] After install, the property page footer shows `v<tag>`, matching Installed apps

@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  # to delete the artifacts passed between jobs
+  actions: write
 
 jobs:
   create_release:
@@ -36,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [ Release, ReleaseTrace, ReleaseNoArch, ReleaseTraceNoArch ]
+        configuration: [ Debug, Release, ReleaseTrace, ReleaseNoArch, ReleaseTraceNoArch ]
 
     steps:
     - uses: actions/checkout@v7
@@ -99,57 +101,25 @@ jobs:
       run: |
         msbuild /t:Rebuild /p:Configuration=${{ matrix.configuration }} ${{ steps.build_params.outputs.vmajor }} ${{ steps.build_params.outputs.vminor }} ${{ steps.build_params.outputs.vpatch }} ${{ steps.build_params.outputs.vsuffix }}
 
-    - name: Upload filters for the installer
+    # the installer only includes the symbols of the debug build
+    - name: Stage the filters
+      shell: bash
+      run: |
+        mkdir stage
+        cp x64/${{ matrix.configuration }}/{mw,bm}capture.ax stage/
+        if [[ "${{ matrix.configuration }}" == "Debug" ]]
+        then
+          cp x64/Debug/{mw,bm}capture.pdb stage/
+        fi
+
+    # only passed on to the installer job, which deletes it
+    - name: Pass the filters to the installer job
       uses: actions/upload-artifact@v7
       with:
         name: msbuild-${{ matrix.configuration }}
-        path: |
-          x64/${{ matrix.configuration }}/mwcapture.ax
-          x64/${{ matrix.configuration }}/bmcapture.ax
+        path: stage/
         if-no-files-found: error
-
-    - name: Create distribution
-      id: create_dist
-      shell: bash
-      run: |
-        if [[ ${{ matrix.configuration }} == "Release" ]]
-        then
-          MW_ZIP_NAME="mwcapture-${{ github.ref_name }}.zip"
-          BM_ZIP_NAME="bmcapture-${{ github.ref_name }}.zip"
-        elif [[ ${{ matrix.configuration }} == "ReleaseNoArch" ]]
-        then
-          MW_ZIP_NAME="mwcapture-${{ github.ref_name }}-release-noarch.zip"
-          BM_ZIP_NAME="bmcapture-${{ github.ref_name }}-release-noarch.zip"
-        elif [[ ${{ matrix.configuration }} == "ReleaseTrace" ]]
-        then
-          MW_ZIP_NAME="mwcapture-${{ github.ref_name }}-release-with-logging.zip"
-          BM_ZIP_NAME="bmcapture-${{ github.ref_name }}-release-with-logging.zip"
-          AX_SUFFIX="-trace"
-        elif [[ ${{ matrix.configuration }} == "ReleaseTraceNoArch" ]]
-        then
-          MW_ZIP_NAME="mwcapture-${{ github.ref_name }}-release-with-logging-noarch.zip"
-          BM_ZIP_NAME="bmcapture-${{ github.ref_name }}-release-with-logging-noarch.zip"
-          AX_SUFFIX="-trace"
-        fi
-        7z a ${MW_ZIP_NAME} COPYING 
-        7z a ${BM_ZIP_NAME} COPYING 
-        if [[ -n "${AX_SUFFIX}" ]]
-        then
-            cp x64/${{ matrix.configuration }}/mwcapture.ax x64/${{ matrix.configuration }}/mwcapture${AX_SUFFIX}.ax
-            cp x64/${{ matrix.configuration }}/bmcapture.ax x64/${{ matrix.configuration }}/bmcapture${AX_SUFFIX}.ax
-        fi
-        (cd x64/${{ matrix.configuration }}; 7z a ../../${MW_ZIP_NAME} mwcapture${AX_SUFFIX}.ax; 7z a ../../${BM_ZIP_NAME} bmcapture${AX_SUFFIX}.ax)
-        (cd mwsdk; 7z a ../${MW_ZIP_NAME} RedistLicense.rtf)
-        (cd mwsdk; 7z a ../${MW_ZIP_NAME} MWCaptureRT.exe)
-        echo "mw_binary_path=${MW_ZIP_NAME}" >> "$GITHUB_OUTPUT"
-        echo "bm_binary_path=${BM_ZIP_NAME}" >> "$GITHUB_OUTPUT"
-
-    - name: Upload asset
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        gh release upload ${{ github.ref_name }} ${{ steps.create_dist.outputs.mw_binary_path }}
-        gh release upload ${{ github.ref_name }} ${{ steps.create_dist.outputs.bm_binary_path }}
+        retention-days: 1
 
   installer:
     needs: [ create_release, build ]
@@ -160,7 +130,7 @@ jobs:
     - name: Download filters
       uses: actions/download-artifact@v8
       with:
-        pattern: msbuild-Release*
+        pattern: msbuild-*
         path: installer/stage
 
     - name: Install Inno Setup
@@ -177,3 +147,16 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         gh release upload ${{ github.ref_name }} ${{ steps.build_installer.outputs.installer_path }}
+
+    # leaves the setup exe as the only thing to download. If an earlier step fails they are kept, so this job can be
+    # run again, and expire after a day.
+    - name: Delete the individual filters
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+          --jq '.artifacts[] | select(.name | startswith("msbuild-")) | .id' |
+        while read -r id; do
+          gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+        done

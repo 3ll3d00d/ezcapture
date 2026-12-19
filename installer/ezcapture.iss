@@ -24,6 +24,10 @@
 #ifndef SrcReleaseTraceNoArch
   #define SrcReleaseTraceNoArch "..\x64\ReleaseTraceNoArch"
 #endif
+; also holds mwcapture.pdb and bmcapture.pdb
+#ifndef SrcDebug
+  #define SrcDebug "..\x64\Debug"
+#endif
 #ifndef VcRedist
   #define VcRedist "deps\vc_redist.x64.exe"
 #endif
@@ -63,6 +67,7 @@ DefaultDirName={autopf}\ezcapture
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 WizardStyle=modern
+WizardSizePercent=120,130
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=output
@@ -88,6 +93,8 @@ Name: "bm"; Description: "Blackmagic filter (DeckLink)"; Types: full bm
 
 [Tasks]
 Name: "trace"; Description: "Install the trace builds"; Components: mw bm; Flags: unchecked
+; there is no no-arch debug build
+Name: "debug"; Description: "Install the debug builds (for developers, they need extra software)"; Components: mw bm; Check: UseAvx2; Flags: unchecked
 Name: "firewall"; Description: "Allow the web API and Prometheus metrics through Windows Firewall (private networks only)"; Components: mw bm
 
 [Files]
@@ -100,6 +107,11 @@ Source: "{#SrcReleaseTrace}\mwcapture.ax"; DestDir: "{app}"; DestName: "mwcaptur
 Source: "{#SrcReleaseTraceNoArch}\mwcapture.ax"; DestDir: "{app}"; DestName: "mwcapture-trace.ax"; Components: mw; Tasks: trace; Check: not UseAvx2; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#SrcReleaseTrace}\bmcapture.ax"; DestDir: "{app}"; DestName: "bmcapture-trace.ax"; Components: bm; Tasks: trace; Check: UseAvx2; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#SrcReleaseTraceNoArch}\bmcapture.ax"; DestDir: "{app}"; DestName: "bmcapture-trace.ax"; Components: bm; Tasks: trace; Check: not UseAvx2; Flags: ignoreversion restartreplace uninsrestartdelete
+; the symbols keep their own names, debuggers look for the name recorded in the filter
+Source: "{#SrcDebug}\mwcapture.ax"; DestDir: "{app}"; DestName: "mwcapture-debug.ax"; Components: mw; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#SrcDebug}\bmcapture.ax"; DestDir: "{app}"; DestName: "bmcapture-debug.ax"; Components: bm; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#SrcDebug}\mwcapture.pdb"; DestDir: "{app}"; Components: mw; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#SrcDebug}\bmcapture.pdb"; DestDir: "{app}"; Components: bm; Tasks: debug; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\COPYING"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\mwsdk\RedistLicense.rtf"; DestDir: "{app}\licenses"; DestName: "MWCaptureRT-RedistLicense.rtf"; Components: mw; Flags: ignoreversion
 ; prerequisites, extracted and run on demand from PrepareToInstall
@@ -131,6 +143,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""e
 Filename: "https://www.blackmagicdesign.com/support/family/capture-and-playback"; Description: "Open the Blackmagic Desktop Video download page"; Flags: postinstall shellexec skipifsilent nowait; Check: NeedDesktopVideo
 Filename: "https://www.magewell.com/downloads/pro-capture"; Description: "Open the Magewell Pro Capture driver download page"; Flags: postinstall shellexec skipifsilent nowait; Check: NeedMwDriver
 Filename: "https://www.magewell.com/downloads/usb-capture"; Description: "Open the Magewell USB Capture download page (USB Capture Utility and firmware)"; Flags: postinstall shellexec skipifsilent nowait; Check: NeedUsbUtility
+Filename: "https://www.magewell.com/sdk"; Description: "Open the Magewell SDK download page (for the debug build)"; Flags: postinstall shellexec skipifsilent nowait; Check: NeedMwDebug
+Filename: "https://visualstudio.microsoft.com/downloads/"; Description: "Open the Visual Studio download page (for the debug build)"; Flags: postinstall shellexec skipifsilent nowait; Check: NeedVcDebug
 Filename: "https://github.com/Nevcairiel/LAVFilters/releases"; Description: "Open the LAV Filters download page"; Flags: postinstall shellexec skipifsilent nowait unchecked; Check: NeedLav
 Filename: "{#AppUrl}#configuration"; Description: "Open the player setup guide"; Flags: postinstall shellexec skipifsilent nowait unchecked
 
@@ -141,10 +155,10 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""ezcapture DeckLink Prometheus metrics"""; Flags: runhidden; RunOnceId: "DeleteDeckLinkMetricsFirewallRule"
 
 [Messages]
-SelectTasksDesc=Do you want the trace builds or the firewall rules?
+SelectTasksDesc=Do you want the trace builds, the debug builds or the firewall rules?
 
 [CustomMessages]
-TraceExplain=The trace builds are a second copy of each filter that writes a detailed log to your Windows temp folder. They are registered under their own names, e.g. "Magewell Pro Capture (Trace)", so in your player you choose which one to use. Use them when diagnosing a problem or when asked for a log in a bug report.%n%nThe firewall rules let Home Assistant, Prometheus or a browser on another PC reach the filter's web API and metrics endpoint, both of which stay off until you enable them on the property page. They open TCP ports 9474 and 9464 (Magewell), 9475 and 9465 (Blackmagic) on private networks, to the local subnet only.%n%nYou can change either later by running this installer again.
+TraceExplain=The trace builds are a second copy of each filter that writes a detailed log to your Windows temp folder. They are registered under their own names, e.g. "Magewell Pro Capture (Trace)", so in your player you choose which one to use. Use them when diagnosing a problem or when asked for a log in a bug report.%n%nThe debug builds are a third copy, e.g. "Magewell Pro Capture (Debug)", for use with a debugger. They are slower, record the captured audio to disk and need software that setup cannot install, which the Prerequisites page lists.%n%nThe firewall rules let Home Assistant, Prometheus or a browser on another PC reach the filter's web API and metrics endpoint, both of which stay off until you enable them on the property page. They open TCP ports 9474 and 9464 (Magewell), 9475 and 9465 (Blackmagic) on private networks, to the local subnet only.%n%nYou can change any of these later by running this installer again.
 
 [Code]
 const
@@ -177,12 +191,14 @@ const
   RowUsbUtility = 3;
   RowDv = 4;
   RowLav = 5;
-  RowLast = 5;
+  RowVcDebug = 6;
+  RowMwDebug = 7;
+  RowLast = 7;
 
 var
   PrereqPage: TWizardPage;
   HeaderName, HeaderInstalled, HeaderTodo: TNewStaticText;
-  RowName, RowInstalled, RowTodo: array[0..5] of TNewStaticText;
+  RowName, RowInstalled, RowTodo: array[0..7] of TNewStaticText;
   VcCheck, MwCheck: TNewCheckBox;
   ManualLabel: TNewStaticText;
   ManualMemo: TNewMemo;
@@ -412,12 +428,82 @@ begin
   Result := '* ' + S + #13#10#13#10;
 end;
 
+function WantDebug: Boolean;
+begin
+  Result := WizardIsTaskSelected('debug');
+end;
+
+{ where a DLL only the debug builds use would be loaded from: the filter's own folder, for copies put there by hand, or
+  System32. Empty if it is in neither. }
+function DebugDll(const Name: String): String;
+begin
+  Result := AddBackslash(WizardDirValue) + Name;
+  if not FileExists(Result) then
+    Result := ExpandConstant('{sys}\') + Name;
+  if not FileExists(Result) then
+    Result := '';
+end;
+
+{ the files of Microsoft's debug runtime that are missing, separated by commas }
+function MissingVcDebugDlls: String;
+var
+  Names: array[0..3] of String;
+  I: Integer;
+begin
+  Names[0] := 'msvcp140d.dll';
+  Names[1] := 'vcruntime140d.dll';
+  Names[2] := 'vcruntime140_1d.dll';
+  Names[3] := 'ucrtbased.dll';
+  Result := '';
+  for I := 0 to 3 do
+    if DebugDll(Names[I]) = '' then
+    begin
+      if Result <> '' then
+        Result := Result + ', ';
+      Result := Result + Names[I];
+    end;
+end;
+
+function NeedVcDebug: Boolean;
+begin
+  Result := WantDebug and (MissingVcDebugDlls <> '');
+end;
+
+{ the debug Magewell filter links to the debug version of the Magewell library, which is only in the Magewell SDK }
+function NeedMwDebug: Boolean;
+var
+  Installed, Bundled: Int64;
+begin
+  StrToVersion('{#MwRuntimeVersion}', Bundled);
+  Result := WantDebug and WizardIsComponentSelected('mw') and
+    ((not GetPackedVersion(DebugDll('LibMWCaptured.dll'), Installed)) or (ComparePackedVersion(Installed, Bundled) < 0));
+end;
+
 { things the user has to sort out themselves, empty if there is nothing to do }
 function ManualSteps: String;
 var
   V: Int64;
 begin
   Result := '';
+  if NeedVcDebug then
+    Result := Result + Bullet('Debug builds: Microsoft''s debug runtime is missing (' + MissingVcDebugDlls + '). ' +
+      'Microsoft do not allow it to be bundled. Either install Visual Studio with the "Desktop development with C++" ' +
+      'workload on this PC, or copy those files into ' + WizardDirValue + ' from a PC that has it (they are in its ' +
+      'C:\Windows\System32). Use an up to date Visual Studio. The debug builds cannot be registered without them.');
+  if NeedMwDebug then
+    Result := Result + Bullet('Debug builds: the Magewell debug library (LibMWCaptured.dll) {#MwRuntimeVersion} or later is ' +
+      'missing. The Magewell runtime does not include it. Either install the Magewell Capture SDK from ' +
+      'https://www.magewell.com/sdk, or copy the file into ' + WizardDirValue + ' from the C:\Windows\System32 folder of ' +
+      'a PC that has the SDK. The Magewell debug build cannot be registered without it.');
+  if NeedVcDebug or NeedMwDebug then
+    Result := Result + Bullet('Debug builds: run this installer again once the missing files are there, it then ' +
+      'registers the debug builds.');
+  if WantDebug and WizardIsComponentSelected('mw') then
+    Result := Result + Bullet('Debug builds: while it is in use the Magewell debug build writes all the audio it captures to ' +
+      'audio_cap-*.raw in your temp folder, up to 22 GB an hour. Delete the files when you have finished.');
+  if WantDebug and WizardIsComponentSelected('bm') then
+    Result := Result + Bullet('Debug builds: while it is in use with 10 bit RGB video the Blackmagic debug build writes ' +
+      'every 60th frame to a .raw file in your temp folder, which fills a disk quickly. Delete the files when you have finished.');
   if WizardIsComponentSelected('bm') and not HasDesktopVideo then
     Result := Result + Bullet('Blackmagic Desktop Video is not installed. Blackmagic do not allow it to be bundled, so ' +
       'download and install it from https://www.blackmagicdesign.com/support/family/capture-and-playback ' +
@@ -516,6 +602,8 @@ begin
   RowName[RowUsbUtility].Caption := 'Magewell USB Capture Utility';
   RowName[RowDv].Caption := 'Blackmagic Desktop Video';
   RowName[RowLav].Caption := 'LAV Filters';
+  RowName[RowVcDebug].Caption := 'Visual C++ debug runtime';
+  RowName[RowMwDebug].Caption := 'Magewell debug library (SDK)';
   VcCheck := NewInstallCheck;
   VcCheck.Caption := 'Install {#VcRedistVersion}';
   MwCheck := NewInstallCheck;
@@ -623,6 +711,26 @@ begin
     ShowRow(RowLav, True, ComServerVersion(LavAudioClsid), 'nothing', nil, Top)
   else
     ShowRow(RowLav, True, 'not registered', 'depends on player', nil, Top);
+
+  if NeedVcDebug then
+    ShowRow(RowVcDebug, WantDebug, 'not installed', 'install yourself', nil, Top)
+  else
+  begin
+    if GetPackedVersion(DebugDll('msvcp140d.dll'), V) then
+      S := VersionString(V)
+    else
+      S := 'installed';
+    ShowRow(RowVcDebug, WantDebug, S, 'nothing', nil, Top);
+  end;
+
+  if GetPackedVersion(DebugDll('LibMWCaptured.dll'), V) then
+    S := VersionString(V)
+  else
+    S := 'not installed';
+  if NeedMwDebug then
+    ShowRow(RowMwDebug, Mw and WantDebug, S, 'install yourself', nil, Top)
+  else
+    ShowRow(RowMwDebug, Mw and WantDebug, S, 'nothing', nil, Top);
 
   ManualLabel.Top := Top + ScaleY(10);
   ManualMemo.Top := ManualLabel.Top + ManualLabel.Height + ScaleY(4);
@@ -1074,6 +1182,8 @@ begin
     Result := WizardIsComponentSelected('bm');
   if Pos('-trace', FileName) > 0 then
     Result := Result and WizardIsTaskSelected('trace');
+  if Pos('-debug', FileName) > 0 then
+    Result := Result and WantDebug;
 end;
 
 function RegSvr(const Params, Path: String): Integer;
@@ -1089,11 +1199,13 @@ end;
 
 function Filters: TArrayOfString;
 begin
-  SetArrayLength(Result, 4);
+  SetArrayLength(Result, 6);
   Result[0] := 'mwcapture.ax';
   Result[1] := 'mwcapture-trace.ax';
   Result[2] := 'bmcapture.ax';
   Result[3] := 'bmcapture-trace.ax';
+  Result[4] := 'mwcapture-debug.ax';
+  Result[5] := 'bmcapture-debug.ax';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -1117,6 +1229,11 @@ begin
             Log('Unable to delete ' + Path);
       end;
     end;
+    { the debug symbols go with the debug builds }
+    if not FilterSelected('mwcapture-debug.ax') then
+      DeleteFile(ExpandConstant('{app}\mwcapture.pdb'));
+    if not FilterSelected('bmcapture-debug.ax') then
+      DeleteFile(ExpandConstant('{app}\bmcapture.pdb'));
   end
   else if CurStep = ssPostInstall then
   begin
@@ -1144,6 +1261,7 @@ begin
     if Failed <> '' then
       SuppressibleMsgBox('These filters were installed but could not be registered:' + #13#10#13#10 + Failed + #13#10 +
         'This usually means a prerequisite is missing (the Visual C++ runtime, or the Magewell runtime for mwcapture). ' +
+        'The debug builds also need Microsoft''s debug runtime, and LibMWCaptured.dll from the Magewell SDK for mwcapture. ' +
         'Install it, then run this installer again.', mbError, MB_OK, IDOK);
   end;
 end;
