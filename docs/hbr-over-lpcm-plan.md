@@ -48,9 +48,9 @@ Apple TV --HBR--> matrix --"8 ch PCM"--> Magewell card --> ezcapture --MAT burst
 The design below is implemented as described. The decoder, parser and tracker tests also pass with GCC on Linux, and the replay tool gives the expected
 slot, order and burst count on 15 recordings with 24 bit labels, including `out2`, with 0 parity errors. One with 16 bit labels stays silent. The decoder takes about 0.015 ms per 1 ms frame while searching.
 
-**Fix before the test:**
+**Fixed before the test:**
 
-1. **Line code can be played as PCM for up to 14 ms.** All-zero samples pass the line code test as PCM. If line code follows with no signal change
+1. **Done. Line code could be played as PCM for up to 14 ms.** All-zero samples pass the line code test as PCM. If line code follows with no signal change
    in between, it is delivered until the next 10 ms test ends. Reproduced by putting zeros in front of, and inside, real recordings: 9 to 14 frames
    of full scale noise after a gap of 65 ms or more inside a locked stream, or 400 ms at the start. Whether the matrix or card ever does this is not known.
 
@@ -61,8 +61,8 @@ slot, order and burst count on 15 recordings with 24 bit labels, including `out2
    result.act = !mLineCodeKnown || mLineCode ? action::silent : frameLineCode ? action::hold : action::pcm;
    ```
 
-   Tried on a copy: no line code frames delivered in any of those cases, and all 28 existing tests still pass. Add tests for zeros then line code, at the start
-   and mid stream.
+   Tests: `ZerosThenLineCodeAtTheStartIsNeverPcm` and `ZerosThenLineCodeMidStreamIsNeverPcm`. Both fail without the fix.
+   One frame (1 ms) can still get out when the zeros end part way through it, as its zeros hide the line code from the test.
 
 **Known, no change needed for the test:**
 
@@ -94,7 +94,7 @@ The bridge holds the serial port, so nothing here uses serial commands. Until an
 
 ### 3. ezcapture
 
-1. Apply fix 1 above, then take the `installer` artifact of that commit's CI run.
+1. Take the `installer` artifact of the CI run of the commit that has fix 1 above, or a later one.
 2. Install it with **Install the trace builds** ticked.
 3. Select **Magewell Pro Capture (Trace)** in the player. On its property page turn on audio capture, tick **Enable?** in the Web API
    row (the webhook needs it), and set the webhook to `http://<home assistant>:8123/api/webhook/ezcapture-lounge`. Apply, then restart playback.

@@ -156,6 +156,12 @@ public:
 		Reset();
 	}
 
+	// true if enough of the data bits are never 1, given the OR of the data bits of every sample tested
+	static bool LooksLikeLineCode(uint32_t dataOr)
+	{
+		return std::popcount(~dataOr & 0x7FFFFFu) >= line_code_min_zero_bits;
+	}
+
 	// on a signal change, an input change or a stream restart
 	void Reset()
 	{
@@ -185,15 +191,17 @@ public:
 		mLastTimestamp = timestamp;
 		if (mFramesSinceReset < hold_frames) mFramesSinceReset++;
 
+		uint32_t frameOr = 0;
 		for (int i = 0; i < samples_per_frame * channels; ++i)
 		{
 			const auto v = samples[i] >> 8;
-			mLineCodeOr |= ~(v ^ (v >> 1)) & 0x7FFFFF;
+			frameOr |= ~(v ^ (v >> 1)) & 0x7FFFFF;
 			mR[i] = DataBits(samples[i]);
 		}
+		mLineCodeOr |= frameOr;
 		if (++mLineCodeFrames >= line_code_test_frames)
 		{
-			mLineCode = std::popcount(~mLineCodeOr & 0x7FFFFFu) >= line_code_min_zero_bits;
+			mLineCode = LooksLikeLineCode(mLineCodeOr);
 			mLineCodeKnown = true;
 			mLineCodeOr = 0;
 			mLineCodeFrames = 0;
@@ -232,7 +240,13 @@ public:
 		}
 		else
 		{
-			result.act = mLineCodeKnown && !mLineCode ? action::pcm : action::silent;
+			// Zeros pass the line code test as PCM, so line code that follows them is only known once the next test ends.
+			// Check each frame on its own too, so that none of it is delivered as PCM until then.
+			result.act = !mLineCodeKnown || mLineCode
+				             ? action::silent
+				             : LooksLikeLineCode(frameOr)
+				             ? action::hold
+				             : action::pcm;
 		}
 
 		const state now{

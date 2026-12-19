@@ -757,6 +757,74 @@ TEST(HbrLineDecoder, LineCodeWithoutHeadersIsSilent)
 	EXPECT_EQ(o.actions.back(), hbr_line_decoder::action::silent);
 }
 
+namespace
+{
+	// line code with the samples of frames [zerosFrom, zerosTo) replaced by zeros, which are PCM to the line code test.
+	// No line code may be delivered as PCM, and the decoder must be locked again at the end.
+	void ExpectNoLineCodeAsPcm(const hbr_encoder& enc, int slot, bool swapped, size_t zerosFrom, size_t zerosTo)
+	{
+		const auto where = ::testing::Message() << "slot " << slot << " swapped " << swapped << " zeros " << zerosFrom
+			<< " to " << zerosTo;
+		hbr_line_decoder dec;
+		std::vector<uint32_t> frame(frameWords);
+		auto lastZeros = hbr_line_decoder::action::hold;
+		for (size_t f = 0; f < zerosTo + 100; ++f)
+		{
+			const bool zeros = f >= zerosFrom && f < zerosTo;
+			if (zeros)
+			{
+				std::ranges::fill(frame, 0u);
+			}
+			else
+			{
+				enc.Frame(1 + f * hbr_line_decoder::samples_per_frame, slot, swapped, frame.data());
+			}
+			const auto r = dec.Process(frame.data(), static_cast<uint32_t>(f % 32), 1000000 + static_cast<int64_t>(f) * 10000);
+			if (zeros)
+			{
+				lastZeros = r.act;
+			}
+			else
+			{
+				ASSERT_NE(r.act, hbr_line_decoder::action::pcm) << where << " frame " << f;
+			}
+		}
+		// otherwise the zeros were too short to test anything
+		EXPECT_EQ(lastZeros, hbr_line_decoder::action::pcm) << where;
+		EXPECT_TRUE(dec.State().locked) << where;
+		EXPECT_EQ(dec.State().slot, slot) << where;
+	}
+}
+
+TEST(HbrLineDecoder, ZerosThenLineCodeAtTheStartIsNeverPcm)
+{
+	const auto words = MatWords(540, 29);
+	const hbr_encoder enc(words, false, 30);
+	// every offset into the 10 frame line code test
+	for (size_t zeros = 400; zeros < 410; ++zeros)
+	{
+		ExpectNoLineCodeAsPcm(enc, 9, true, 0, zeros);
+	}
+	for (int slot : {0, 5, 12, 18, 31})
+	{
+		ExpectNoLineCodeAsPcm(enc, slot, false, 0, 401);
+	}
+}
+
+TEST(HbrLineDecoder, ZerosThenLineCodeMidStreamIsNeverPcm)
+{
+	const auto words = MatWords(540, 31);
+	const hbr_encoder enc(words, true, 32);
+	for (size_t zeros = 85; zeros < 95; ++zeros)
+	{
+		ExpectNoLineCodeAsPcm(enc, 9, true, 250, 250 + zeros);
+	}
+	for (int slot : {0, 5, 12, 18, 31})
+	{
+		ExpectNoLineCodeAsPcm(enc, slot, false, 250, 341);
+	}
+}
+
 TEST(HbrLineDecoder, ConstantAlternatingIsLineCode)
 {
 	hbr_line_decoder dec;
