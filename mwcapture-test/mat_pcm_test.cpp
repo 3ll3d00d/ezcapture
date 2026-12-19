@@ -189,7 +189,7 @@ namespace
 	double Sample(const mat_pcm_decoder& d, int i, int channel)
 	{
 		const auto* p = d.Output() + (i * mat_pcm_decoder::output_channels + channel) * 3;
-		return static_cast<int32_t>(p[0] << 8 | p[1] << 16 | static_cast<uint32_t>(p[2]) << 24) / 65536.0;
+		return static_cast<int32_t>(p[2] << 8 | p[1] << 16 | static_cast<uint32_t>(p[0]) << 24) / 65536.0;
 	}
 
 	std::vector<int16_t> Level(size_t objects, size_t channel, int16_t v)
@@ -288,6 +288,20 @@ TEST(MatPcmDecoder, MovesSmoothlyFromTheRightSample)
 	{
 		ASSERT_LT(std::abs(Sample(*d, i, FL) - Sample(*d, i - 1, FL)), 17) << i;
 	}
+}
+
+TEST(MatPcmDecoder, KeepsThePlaceWithNoMetadataInTheFirstHalf)
+{
+	const auto d = std::make_unique<mat_pcm_decoder>();
+	const auto m = Metadata({{62, 0, 0}}, 0, 0);
+	const auto none = std::vector<uint8_t>{0x33, 0x82, 0x85};
+	auto b = Burst(m, m, Level(1, 12, 8000));
+	ASSERT_TRUE(d->Decode(b.data(), b.size()));
+	b = Burst(none, m, Level(1, 12, 8000));
+	b[3] = 0x01;
+	ASSERT_TRUE(d->Decode(b.data(), b.size()));
+	EXPECT_NEAR(Sample(*d, 0, FR), 8000, 0.5);
+	EXPECT_NEAR(Sample(*d, 2 * half - 1, FR), 8000, 0.5);
 }
 
 TEST(MatPcmDecoder, TurnsDownRatherThanClips)

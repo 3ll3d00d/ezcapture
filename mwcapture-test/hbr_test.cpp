@@ -275,10 +275,22 @@ TEST(Iec61937Parser, OversizeTrueHdBurstIsDropped)
 TEST(Iec61937Parser, TellsMatPcmFromTrueHdInMat)
 {
 	// the start of an Apple TV Atmos burst
-	constexpr uint8_t pcm[]{0x07, 0x9E, 0x00, 0x09, 0x84, 0x01, 0x01, 0x02, 0x85, 0x80};
+	uint8_t pcm[]{
+		0x07, 0x9E, 0x00, 0x09, 0x84, 0x01, 0x01, 0x02, 0x85, 0x80, 0x11, 0x04, 0x8C, 0xDC, 0x80, 0x00, 0x07, 0x03, 0x2C, 0x97
+	};
 	EXPECT_TRUE(iec61937_parser::IsMatPcm(pcm, sizeof(pcm)));
 	// the MAT start code that comes before TrueHD
-	constexpr uint8_t trueHd[]{0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00};
+	uint8_t trueHd[]{
+		0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5, 0x3B, 0xF4, 0x81, 0x83, 0x49, 0x80, 0x77, 0xE0
+	};
+	EXPECT_FALSE(iec61937_parser::IsMatPcm(trueHd, sizeof(trueHd)));
+	// the start varies, a burst with no metadata in the first half was taken for TrueHD
+	for (auto v = 0; v < 256; ++v)
+	{
+		pcm[3] = static_cast<uint8_t>(v);
+		EXPECT_TRUE(iec61937_parser::IsMatPcm(pcm, sizeof(pcm)));
+	}
+	trueHd[0] = 0;
 	EXPECT_FALSE(iec61937_parser::IsMatPcm(trueHd, sizeof(trueHd)));
 	EXPECT_FALSE(iec61937_parser::IsMatPcm(pcm, 3));
 	EXPECT_FALSE(iec61937_parser::IsMatPcm(pcm, 0));

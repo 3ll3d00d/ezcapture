@@ -1349,8 +1349,13 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 		#ifndef NO_LOGGING
 		if (mMatFailures == 1)
 		{
-			LOG_WARNING(mLogData.logger, "[{}] Unable to decode {} byte Dolby MAT burst in frame {}", mLogData.prefix,
-			            mParser.PayloadSize(), mFrameCounter);
+			std::string start;
+			for (auto i = 0; i < std::min<int>(mParser.PayloadSize(), 48); ++i)
+			{
+				start += std::format("{:02x} ", mParser.Payload()[i]);
+			}
+			LOG_WARNING(mLogData.logger, "[{}] Unable to decode {} byte Dolby MAT burst in frame {}, it starts {}",
+			            mLogData.prefix, mParser.PayloadSize(), mFrameCounter, start);
 		}
 		#endif
 		// half a second, one bad burst is only a click

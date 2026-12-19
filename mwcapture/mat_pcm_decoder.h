@@ -409,7 +409,7 @@ public:
 		mLimit = 1.0f;
 	}
 
-	// interleaved 24 bit little endian samples
+	// interleaved 24 bit big endian samples, which is what MEDIASUBTYPE_PCM_IN24 means
 	const uint8_t* Output() const { return mOutput.data(); }
 	int Objects() const { return static_cast<int>(mBlocks.size()); }
 	int BedChannels() const { return static_cast<int>(mBed.size()); }
@@ -709,9 +709,9 @@ private:
 			{
 				const auto v = static_cast<int32_t>(std::lround(
 					std::clamp(mMix[o][i] * level * 256.0f, -8388608.0f, 8388607.0f)));
-				*out++ = static_cast<uint8_t>(v);
-				*out++ = static_cast<uint8_t>(v >> 8);
 				*out++ = static_cast<uint8_t>(v >> 16);
+				*out++ = static_cast<uint8_t>(v >> 8);
+				*out++ = static_cast<uint8_t>(v);
 			}
 		}
 		mLimit = std::min(wanted, 1.0f);

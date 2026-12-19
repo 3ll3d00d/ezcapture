@@ -200,7 +200,8 @@ the SDK. ezcapture reads the card with the same call and unpacks samples in the 
 
 What an Apple TV sends for Atmos, worked out from five recordings of two or more titles. `mwcapture/mat_pcm_decoder.h` decodes it.
 
-* A burst is 20 ms in two halves of 480 samples at 48 kHz. It starts `07 9E 00 09`, the second half follows `C3 C5 C1`, the end is `C3 C5 C2`.
+* A burst is 20 ms in two halves of 480 samples at 48 kHz. It starts `07 9E` and usually `00 09`, but not the
+  20 byte code that comes before TrueHD. A burst with no metadata in its first half seems to start differently. The second half follows `C3 C5 C1`, the end is `C3 C5 C2`.
 * Each half is metadata and then one block for each channel: `83 41`, `4` and a 12 bit size, 2 bytes that the size includes, the samples and 1 more byte.
   The samples are 16 bit big endian PCM. The LFE, channel 3, has 120 samples instead of 480.
 * The metadata has `06`, `4` and a 12 bit size, then an Evolution frame, the container TrueHD uses too. Payload 11 in it is standard Object Audio
