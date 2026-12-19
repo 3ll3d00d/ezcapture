@@ -1,6 +1,8 @@
 # Plan: decode Atmos from Magewell Pro bitstream to PCM
 
-Status: not started. Phase 0 (what the Apple TV sends) blocks everything else.
+Status: replaced. Phase 0 found PCM and object metadata in the MAT, which harletty-bridge cannot read. The filter now decodes
+that to 7.1 itself, see [MAT with PCM](hbr-over-lpcm-plan.md#mat-with-pcm). The rest of this plan would apply only to a source that
+sends TrueHD, or for output with height speakers.
 
 The goal is for an Apple TV Atmos signal captured on a Magewell Pro card to leave the filter as multichannel PCM that
 LAV Audio accepts, with the Atmos objects placed onto a speaker layout such as 7.1.4. Today the same signal leaves as a

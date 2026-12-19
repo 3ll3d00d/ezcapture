@@ -301,6 +301,11 @@ TEST(AudioOutputStatus, DescribesTheFormatBeingDelivered)
 	EXPECT_EQ(s.audioOutLfeOffset, 0);
 	EXPECT_EQ(s.audioOutLfeChannelIndex, 3);
 	EXPECT_EQ(s.audioOutNote, "");
+	EXPECT_FALSE(s.audioOutFromMat);
+
+	af.matSamples = 960;
+	EXPECT_TRUE(to_output_status(af).audioOutFromMat);
+	EXPECT_EQ(to_output_status(af).audioOutCodec, "PCM");
 
 	af.lfeChannelIndex = not_present;
 	EXPECT_EQ(to_output_status(af).audioOutLfeChannelIndex, -1);

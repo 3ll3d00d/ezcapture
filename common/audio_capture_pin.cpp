@@ -245,6 +245,16 @@ bool audio_capture_pin::ShouldChangeMediaType(audio_format* newAudioFormat)
 			codecNames[newAudioFormat->codec]);
 		#endif
 	}
+	if (mAudioFormat.matSamples != newAudioFormat->matSamples)
+	{
+		// the format can be the same but the buffers are not
+		reconnect = true;
+
+		#ifndef NO_LOGGING
+		LOG_INFO(mLogData.logger, "[{}] Dolby MAT samples change {} to {}", mLogData.prefix, mAudioFormat.matSamples,
+			newAudioFormat->matSamples);
+		#endif
+	}
 	if (mAudioFormat.channelAllocation != newAudioFormat->channelAllocation)
 	{
 		reconnect = true;

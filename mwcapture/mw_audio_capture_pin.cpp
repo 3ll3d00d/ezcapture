@@ -454,12 +454,12 @@ HRESULT magewell_audio_capture_pin::DoChangeMediaType(const CMediaType* pmt, con
 	            newAudioFormat->fs, newAudioFormat->bitDepth, newAudioFormat->outputChannelCount,
 	            codecNames[newAudioFormat->codec]);
 	#endif
-	long newSize = GetSamplesPerFrame() * newAudioFormat->bitDepthInBytes * newAudioFormat->outputChannelCount;
+	long newSize = GetSamplesPerFrame(*newAudioFormat) * newAudioFormat->bitDepthInBytes * newAudioFormat->outputChannelCount;
 	if (newAudioFormat->codec != PCM)
 	{
 		newSize = compressedAudioBufferSize(newAudioFormat->codec, newAudioFormat->dataBurstSize);
 	}
-	long oldSize = GetSamplesPerFrame() * mAudioFormat.bitDepthInBytes * mAudioFormat.outputChannelCount;
+	long oldSize = GetSamplesPerFrame(mAudioFormat) * mAudioFormat.bitDepthInBytes * mAudioFormat.outputChannelCount;
 	if (mAudioFormat.codec != PCM)
 	{
 		oldSize = compressedAudioBufferSize(mAudioFormat.codec, mAudioFormat.dataBurstSize);
@@ -947,7 +947,11 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 				continue;
 			}
 
-			newAudioFormat.codec = mDetectedCodec;
+			// what was detected is the MAT, if that is where the PCM came from
+			if (newAudioFormat.matSamples == 0)
+			{
+				newAudioFormat.codec = mDetectedCodec;
+			}
 
 			// detect format changes
 			if (ShouldChangeMediaType(&newAudioFormat))
@@ -1027,7 +1031,23 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 	auto bytesCaptured = 0L;
 	auto samplesCaptured = 0;
 
-	if (mAudioFormat.codec != PCM)
+	if (mAudioFormat.matSamples > 0)
+	{
+		ResizeMetrics(static_cast<double>(mAudioFormat.fs) / mAudioFormat.matSamples);
+		samplesCaptured = mAudioFormat.matSamples;
+		bytesCaptured = mat_pcm_decoder::output_bytes;
+		if (bytesCaptured > sampleSize)
+		{
+			#ifndef NO_LOGGING
+			LOG_ERROR(mLogData.logger, "[{}] Truncating {} bytes of PCM to fit the {} byte sample", mLogData.prefix,
+			          bytesCaptured, sampleSize);
+			#endif
+			bytesCaptured = sampleSize;
+		}
+		memcpy(pmsData, mMatDecoder.Output(), bytesCaptured);
+		pms->SetActualDataLength(bytesCaptured);
+	}
+	else if (mAudioFormat.codec != PCM)
 	{
 		#ifndef NO_LOGGING
 		LOG_TRACE_L3(mLogData.logger, "[{}] Sending {} {} bytes", mLogData.prefix, mParser.PayloadSize(),
@@ -1057,6 +1077,7 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 		ResizeMetrics(static_cast<double>(mAudioFormat.fs) / samplesCaptured);
 		memcpy(pmsData, mFrameBuffer, mFrameBufferLen);
 		bytesCaptured = mFrameBufferLen;
+		pms->SetActualDataLength(std::min(bytesCaptured, sampleSize));
 	}
 	else
 	{
@@ -1174,6 +1195,8 @@ HRESULT magewell_audio_capture_pin::FillBuffer(IMediaSample* pms)
 				if (pairIdx == 0) samplesCaptured++;
 			}
 		}
+		// the buffer can be larger than this, or say it holds less, if it was last used for another format
+		pms->SetActualDataLength(std::min(bytesCaptured, sampleSize));
 
 		#ifdef RECORD_ENCODED
 		LOG_TRACE_L3(mLogData.logger, "[{}] pcm_out,{},{}", mLogData.prefix, mFrameCounter, bytesCaptured);
@@ -1303,14 +1326,66 @@ bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* ne
 		if (detectedCodec == TRUEHD && iec61937_parser::IsMatPcm(mParser.Payload(), payloadSize))
 		{
 			// there is no TrueHD in it, so no decoder downstream can play it
+			const auto decoded = DecodeMatPcm(newAudioFormat);
 			mParser.PayloadSent();
-			PublishStatusNote("Dolby MAT, no decoder");
-			return false;
+			return decoded;
 		}
 		return true;
 	}
 	if (S_PARTIAL_DATABURST == res) mDataBurstFrameCount++;
 	return false;
+}
+
+bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
+{
+	if (mAudioFormat.matSamples == 0 && mMatFailures == 0)
+	{
+		// positions from before something else was played
+		mMatDecoder.Reset();
+	}
+	if (!mMatDecoder.Decode(mParser.Payload(), mParser.PayloadSize()))
+	{
+		mMatFailures++;
+		#ifndef NO_LOGGING
+		if (mMatFailures == 1)
+		{
+			LOG_WARNING(mLogData.logger, "[{}] Unable to decode {} byte Dolby MAT burst in frame {}", mLogData.prefix,
+			            mParser.PayloadSize(), mFrameCounter);
+		}
+		#endif
+		// half a second, one bad burst is only a click
+		if (mMatFailures == 25)
+		{
+			PublishStatusNote("Dolby MAT not decoded");
+		}
+		return false;
+	}
+	mMatFailures = 0;
+	#ifndef NO_LOGGING
+	if (mAudioFormat.matSamples == 0)
+	{
+		LOG_INFO(mLogData.logger, "[{}] Decoding Dolby MAT, {} bed channels and {} objects, to 7.1 PCM", mLogData.prefix,
+		         mMatDecoder.BedChannels(), mMatDecoder.Objects() - mMatDecoder.BedChannels());
+	}
+	#endif
+	newAudioFormat->codec = PCM;
+	newAudioFormat->matSamples = mat_pcm_decoder::output_samples;
+	newAudioFormat->dataBurstSize = 0;
+	newAudioFormat->fs = mat_pcm_decoder::sample_rate;
+	newAudioFormat->sampleInterval = static_cast<double>(dshowTicksPerSecond) / newAudioFormat->fs;
+	newAudioFormat->bitDepth = 24;
+	newAudioFormat->bitDepthInBytes = 3;
+	newAudioFormat->inputChannelCount = mat_pcm_decoder::output_channels;
+	newAudioFormat->outputChannelCount = mat_pcm_decoder::output_channels;
+	newAudioFormat->channelMask = KSAUDIO_SPEAKER_7POINT1_SURROUND;
+	newAudioFormat->channelLayout = "FL FR FC LFE BL BR SL SR";
+	newAudioFormat->channelOffsets.fill(0);
+	newAudioFormat->lfeChannelIndex = 3;
+	newAudioFormat->lfeLevelAdjustment = unity;
+	newAudioFormat->channelAllocation = 0x13;
+	// LoadFormat only works out the channels again if this changes, and it must for the next signal
+	newAudioFormat->channelValidityMask = 0;
+	return true;
 }
 
 void magewell_audio_capture_pin::ResetHbr()
@@ -1406,7 +1481,7 @@ bool magewell_audio_capture_pin::ProposeBuffers(ALLOCATOR_PROPERTIES* pPropertie
 {
 	if (mAudioFormat.codec == PCM)
 	{
-		pProperties->cbBuffer = GetSamplesPerFrame() * mAudioFormat.bitDepthInBytes * mAudioFormat.
+		pProperties->cbBuffer = GetSamplesPerFrame(mAudioFormat) * mAudioFormat.bitDepthInBytes * mAudioFormat.
 			outputChannelCount;
 	}
 	else
@@ -1521,6 +1596,7 @@ void magewell_audio_capture_pin::LoadFormat(audio_format* audioFormat, const aud
 	auto audioIn = *audioSignal;
 	auto currentChannelAlloc = audioFormat->channelAllocation;
 	auto currentChannelMask = audioFormat->channelValidityMask;
+	audioFormat->matSamples = 0;
 	if (!usesProAudio(mFilter->GetDeviceType()))
 	{
 		audioFormat->fs = 48000;

@@ -478,6 +478,7 @@
     <ClInclude Include="mw_domain.h" />
     <ClInclude Include="iec61937_parser.h" />
     <ClInclude Include="hbr_line_decoder.h" />
+    <ClInclude Include="mat_pcm_decoder.h" />
     <ClInclude Include="hbr_status_tracker.h" />
     <ClInclude Include="mw_audio_capture_pin.h" />
     <ClInclude Include="mw_capture_filter.h" />

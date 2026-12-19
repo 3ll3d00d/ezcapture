@@ -595,7 +595,9 @@ HRESULT CSignalInfoProp::Reload(audio_output_status* payload)
 	}
 	WCHAR buffer[40];
 	_snwprintf_s(buffer, _TRUNCATE, L"%hs",
-	             (payload->audioOutNote.empty() ? payload->audioOutCodec : payload->audioOutNote).c_str());
+	             (!payload->audioOutNote.empty() ? payload->audioOutNote
+		             : payload->audioOutFromMat ? payload->audioOutCodec + " (Dolby MAT)"
+		             : payload->audioOutCodec).c_str());
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_CODEC, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
 	_snwprintf_s(buffer, _TRUNCATE, L"%d bit", payload->audioOutBitDepth);
 	SendDlgItemMessage(m_Dlg, IDC_AUDIO_OUT_BIT_DEPTH, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));

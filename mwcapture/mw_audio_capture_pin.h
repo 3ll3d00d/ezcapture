@@ -26,6 +26,7 @@
 #include "iec61937_parser.h"
 #include "hbr_line_decoder.h"
 #include "hbr_status_tracker.h"
+#include "mat_pcm_decoder.h"
 
 /**
  * An audio stream flowing from the capture device to an output pin.
@@ -79,8 +80,12 @@ protected:
 		HANDLE mEvent;
 	};
 
-	int GetSamplesPerFrame() const
+	int GetSamplesPerFrame(const audio_format& format) const
 	{
+		if (format.matSamples > 0)
+		{
+			return format.matSamples;
+		}
 		if (usesProAudio(mFilter->GetDeviceType()))
 		{
 			return MWCAP_AUDIO_SAMPLES_PER_FRAME;
@@ -119,6 +124,10 @@ protected:
 	// false until the first eligible frame after a reset of the decoder
 	bool mHbrActive{false};
 	hbr_status_tracker mHbrStatus;
+	// turns the MAT an Apple TV sends for Atmos into PCM
+	mat_pcm_decoder mMatDecoder;
+	// bursts in a row it could not decode
+	int mMatFailures{0};
 	// what the card reports, LoadSignal can replace wChannelValid
 	bool mNoChannels{false};
 	// why no audio is delivered, empty while it is
@@ -152,6 +161,8 @@ protected:
 	HRESULT DoChangeMediaType(const CMediaType* pmt, const audio_format* newAudioFormat);
 	void StopCapture();
 	bool OnBitstreamParsed(HRESULT res, audio_format* newAudioFormat);
+	// returns true if there is PCM to deliver, newAudioFormat describes it then
+	bool DecodeMatPcm(audio_format* newAudioFormat);
 	void ResetHbr();
 	// replaces the output format in the status with the reason no audio is delivered, about 22 characters fit on the
 	// property page

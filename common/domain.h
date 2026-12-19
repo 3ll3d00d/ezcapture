@@ -544,6 +544,8 @@ struct audio_output_status
 	int audioOutLfeChannelIndex{-1};
 	unsigned short audioOutChannelCount{0};
 	uint16_t audioOutDataBurstSize{0};
+	// the PCM was decoded from Dolby MAT
+	bool audioOutFromMat{false};
 	// why no audio is delivered, shown on the property page in place of the codec
 	std::string audioOutNote;
 };
@@ -752,6 +754,8 @@ struct audio_format
 	codec codec{PCM};
 	// encoded content only
 	uint16_t dataBurstSize{0};
+	// samples in each buffer of PCM decoded from Dolby MAT, 0 for PCM that comes from the card
+	int matSamples{0};
 	// why no audio is delivered, the rest of the format is not reported while this is set
 	std::string statusNote;
 };
@@ -776,6 +780,7 @@ inline audio_output_status to_output_status(const audio_format& af)
 	}
 	s.audioOutChannelCount = af.outputChannelCount;
 	s.audioOutDataBurstSize = af.dataBurstSize;
+	s.audioOutFromMat = af.matSamples > 0;
 	return s;
 }
 

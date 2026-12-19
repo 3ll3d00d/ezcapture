@@ -6,13 +6,13 @@ A Magewell Pro Capture HDMI 4K+ delivers no audio for HDMI HBR, the transport an
 EZ-MX42HAS-ARC matrix labels the HBR audio as 8 channel, 24 bit, 192 kHz LPCM, the card captures it. When the sample window starts in a usable
 place, ezcapture recovers the MAT stream bit for bit.
 
-Scope is **getting intact MAT bursts through ezcapture's IEC 61937 parser**. Decoding MAT is a later step, see
-[atmos-decode-plan.md](atmos-decode-plan.md), so **no sound is expected yet**.
+Scope is **getting intact MAT bursts through ezcapture's IEC 61937 parser**. The filter then decodes an Apple TV's MAT to 7.1 PCM itself, see
+[MAT with PCM](#mat-with-pcm). That is tested with recordings but **not yet with a card and a player**.
 
 ## How it fits together
 
 ```
-Apple TV --HBR--> matrix --"8 ch PCM"--> Magewell card --> ezcapture --MAT bursts--> player
+Apple TV --HBR--> matrix --"8 ch PCM"--> Magewell card --> ezcapture --7.1 PCM--> player
                     ^                                          |
                     | serial                                   | webhook: hbr_state, hbr_attempt
                   bridge <-------- MQTT buttons -------- Home Assistant
@@ -69,8 +69,7 @@ slot, order and burst count on 15 recordings with 24 bit labels, including `out2
 2. Only 24 bit labels are protected. Line code labelled as 16 bit is played as ordinary PCM. The bridge therefore confirms every other label before it
    sets the type to PCM, which is the write that makes the card accept the audio. Do not use `matrix_relabel.py` from `tools/mwrawcap`.
 3. If the state goes back to `no_channels` while the automation is moving the window, it waits for the 15 second timer before labelling again.
-4. A stretch of zeros longer than about 60 ms while locked changes the output format from TrueHD to PCM and back, two reconnects
-   (not for an Apple TV, its MAT is no longer sent on as TrueHD).
+4. A stretch of zeros longer than about 60 ms while locked changes the output format to PCM at 192 kHz and back, two reconnects.
 5. The first CI run of `a0f51a7` failed only because a vcpkg download timed out.
 
 ## Set up
@@ -157,10 +156,11 @@ Select-String "$env:TEMP\MagewellTrace_2*.log" -Pattern 'HBR|No valid audio chan
 
 | Look for | Meaning |
 |---|---|
-| `No audio delivered: Dolby MAT, no decoder` after each lock | right for an Apple TV. The MAT holds PCM and metadata, not TrueHD, so it is not sent to the player |
-| `AudioFormat changed` while locked | a fault, unless the source puts TrueHD in the MAT: then one after each first lock is right |
+| `Decoding Dolby MAT, 12 bed channels and 16 objects` after the first lock | right for an Apple TV |
+| `Unable to decode ... Dolby MAT burst`, `No audio delivered: Dolby MAT not decoded` | the layout was not recognised. Keep a recording |
+| `AudioFormat changed` while locked | one after the first lock is right, any more are a fault |
 | `HBR lost frame`, `burst header missing`, `parity errors` while locked | samples lost or damaged. There should be none in B8 |
-| `not able to reconnect` | the player refused the TrueHD format. The decoder can still be working: check for `locked` |
+| `not able to reconnect` | the player refused the format. The decoder can still be working: check for `locked` |
 | About 50 `Found codec` lines a second while locked (full log) | one per burst, as it should be |
 
 Copy the log, the bridge log and the Home Assistant activity of any failed case to the share.
@@ -195,6 +195,22 @@ the SDK. ezcapture reads the card with the same call and unpacks samples in the 
   found in 30 s.
 * **`Pd` varies between bursts**: 53002, 53004 and 52884 bytes in one title, 53022, 53024 and 52896 in another. It changed on
   about 3 in 4 bursts. In the bursts checked, the last nonzero byte is exactly where `Pd` says.
+
+## MAT with PCM
+
+What an Apple TV sends for Atmos, worked out from five recordings of two or more titles. `mwcapture/mat_pcm_decoder.h` decodes it.
+
+* A burst is 20 ms in two halves of 480 samples at 48 kHz. It starts `07 9E 00 09`, the second half follows `C3 C5 C1`, the end is `C3 C5 C2`.
+* Each half is metadata and then one block for each channel: `83 41`, `4` and a 12 bit size, 2 bytes that the size includes, the samples and 1 more byte.
+  The samples are 16 bit big endian PCM. The LFE, channel 3, has 120 samples instead of 480.
+* The metadata has `06`, `4` and a 12 bit size, then an Evolution frame, the container TrueHD uses too. Payload 11 in it is standard Object Audio
+  Metadata, read as the [oamd](https://github.com/harletty/oamd) and [truehdd](https://github.com/harletty/truehdd) crates do (Apache 2.0).
+* All of the recordings have 28 channels: a 7.1.4 bed (L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lrh Rrh) and 16 objects. The bed has been silent apart from the LFE.
+* Metadata comes every 512 samples, so some halves have none. `11 04 xx DC yy 40` says where it applies: 32 * (14 - `yy` >> 3) samples into the half.
+* harletty-bridge cannot read this, it needs a TrueHD start code in the MAT.
+
+Objects are placed with constant power between the front, side and back pairs, with the centre between the fronts, and moved over the ramp time in the
+metadata. Object size, zones, distance and priority are ignored.
 
 ## Design reference: matrix and bridge
 
@@ -395,6 +411,6 @@ builds still report `no_channels`.
 
 ## Not in this plan
 
-* Decoding MAT to PCM or objects.
+* Separate height speakers, the output is 7.1.
 * 4K.
 * HBR without the matrix. The driver reports no channels for it. Asked in the Magewell ticket.

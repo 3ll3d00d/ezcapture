@@ -36,6 +36,9 @@
     <ClInclude Include="iec61937_parser.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="mat_pcm_decoder.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="hbr_line_decoder.h">
       <Filter>Header Files</Filter>
     </ClInclude>

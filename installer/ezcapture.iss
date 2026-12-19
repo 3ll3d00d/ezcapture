@@ -119,6 +119,7 @@ Source: "{code:DebugDllSource|vcruntime140_1d.dll}"; DestDir: "{app}"; DestName:
 Source: "{code:DebugDllSource|ucrtbased.dll}"; DestDir: "{app}"; DestName: "ucrtbased.dll"; Components: mw bm; Tasks: debug; Check: CopyDebugDll('ucrtbased.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
 Source: "{code:DebugDllSource|LibMWCaptured.dll}"; DestDir: "{app}"; DestName: "LibMWCaptured.dll"; Components: mw; Tasks: debug; Check: CopyDebugDll('LibMWCaptured.dll'); Flags: external skipifsourcedoesntexist ignoreversion restartreplace uninsrestartdelete
 Source: "..\COPYING"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\mwcapture\third_party\harletty-LICENSE.txt"; DestDir: "{app}\licenses"; Components: mw; Flags: ignoreversion
 Source: "..\mwsdk\RedistLicense.rtf"; DestDir: "{app}\licenses"; DestName: "MWCaptureRT-RedistLicense.rtf"; Components: mw; Flags: ignoreversion
 ; prerequisites, extracted and run on demand from PrepareToInstall
 Source: "{#VcRedist}"; Flags: dontcopy
