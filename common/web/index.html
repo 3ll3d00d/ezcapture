@@ -138,16 +138,20 @@ async function loadControls() {
   } catch (e) { /* poll reports it */ }
 }
 
+// 514 is 5.1.4
+const optionText = (name, v) => name === "atmos_speaker_layout" ? String(v).split("").join(".") : String(v);
+
 // built once per filter so typing is not interrupted by the refresh, render only updates the values
 function buildControls() {
   const box = document.getElementById("controls");
   box.replaceChildren();
   for (const c of controlDefs) {
     const row = el("label"), text = el("span", label(c.name));
-    const input = el("input");
+    const input = el(c.options ? "select" : "input");
     input.dataset.name = c.name;
     input.disabled = !token;
-    if (c.type === "boolean") input.type = "checkbox";
+    if (c.options) for (const o of c.options) { const opt = el("option", optionText(c.name, o)); opt.value = o; input.append(opt); }
+    else if (c.type === "boolean") input.type = "checkbox";
     else if (c.type === "integer") { input.type = "number"; input.min = c.min; input.max = c.max; input.step = 1; }
     else input.type = "text";
     input.addEventListener("change", () => setControl(c, input));
@@ -164,7 +168,7 @@ function buildControls() {
 
 function renderControls(d) {
   if (!controlDefs) return;
-  for (const input of document.querySelectorAll("#controls input")) {
+  for (const input of document.querySelectorAll("#controls input, #controls select")) {
     if (document.activeElement === input) continue;
     const v = controlValue(d, input.dataset.name);
     if (input.type === "checkbox") input.checked = !!v;

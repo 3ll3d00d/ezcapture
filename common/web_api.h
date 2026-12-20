@@ -80,6 +80,8 @@ struct control_def
 	control_applies applies;
 	int64_t min{0};
 	int64_t max{0};
+	// the only values an integer can have, if not empty
+	std::span<const int64_t> options{};
 };
 
 // every control, in the order the API lists them
@@ -105,6 +107,8 @@ class web_target
 public:
 	virtual ~web_target() = default;
 	virtual const status_snapshot& Status() const = 0;
+	// false if the filter does not have this control, it is then not listed and cannot be set
+	virtual bool HasControl(const control_def&) const { return true; }
 	// the current value of a control from web_controls()
 	virtual control_value GetControl(const control_def& def) const = 0;
 	// sets a control with a value already converted and checked by to_control_value, false if it could not be saved

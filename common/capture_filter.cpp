@@ -862,6 +862,7 @@ void capture_filter::StartWebApi()
 	mWeb = std::make_unique<web_adapter>(this);
 	// sends the snapshot everything so it is complete before the first request
 	SetStatusCallback(&mWeb->snapshot);
+	if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest);
 
 	std::string error;
 	mWebServer = web_server::Acquire(mWebConfig.bindAddress, mWebConfig.port, EZ_VERSION_STR, error);
@@ -952,6 +953,7 @@ void capture_filter::NotifyControls(bool includePage)
 	if (mWeb)
 	{
 		mWeb->snapshot.SetPendingReload(pending);
+		if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest);
 	}
 }
 
@@ -963,6 +965,8 @@ control_value capture_filter::GetWebControl(const control_def& def) const
 	if (n == "hdr_profile_switch") return mHdrProfileSwitchEnabled;
 	if (n == "hdr_profile") return static_cast<int64_t>(mHdrProfile);
 	if (n == "sdr_profile") return static_cast<int64_t>(mSdrProfile);
+	if (n == "atmos_speaker_layout") return static_cast<int64_t>(mSpeakerLayout.load());
+	if (n == "atmos_test_tones") return mSpeakerTest.load();
 	if (n == "high_thread_priority") return mHighThreadPriorityEnabled;
 	if (n == "audio_capture") return mAudioCaptureEnabled;
 	if (n == "metrics_enabled") return mMetricsConfig.enabled;
@@ -980,6 +984,7 @@ bool capture_filter::SetWebControl(const control_def& def, const control_value& 
 	{
 		if (n == "refresh_rate_switch") hr = SetRefreshRateSwitchEnabled(*b);
 		else if (n == "hdr_profile_switch") hr = SetHdrProfileSwitchEnabled(*b);
+		else if (n == "atmos_test_tones") hr = SetSpeakerTestEnabled(*b);
 		else if (n == "high_thread_priority") hr = SetHighThreadPriorityEnabled(*b);
 		else if (n == "audio_capture") hr = SetAudioCaptureEnabled(*b);
 		else if (n == "metrics_enabled") hr = SetMetricsEnabled(*b);
@@ -989,6 +994,7 @@ bool capture_filter::SetWebControl(const control_def& def, const control_value& 
 		const auto dw = static_cast<DWORD>(*i);
 		if (n == "hdr_profile") hr = SetHDRProfile(dw);
 		else if (n == "sdr_profile") hr = SetSDRProfile(dw);
+		else if (n == "atmos_speaker_layout") hr = SetSpeakerLayout(dw);
 		else if (n == "metrics_port") hr = SetMetricsPort(dw);
 	}
 	else if (const auto* str = std::get_if<std::string>(&value))

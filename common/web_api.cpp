@@ -13,6 +13,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
  */
 #define NOMINMAX
+#include <algorithm>
 #include <streams.h>
 
 #include "web_api.h"
@@ -119,11 +120,16 @@ namespace
 
 namespace
 {
+	// the speaker_layout values
+	constexpr int64_t speakerLayoutOptions[]{71, 514, 714};
+
 	constexpr control_def controls[] = {
 		{"refresh_rate_switch", control_type::BOOLEAN, control_applies::NOW},
 		{"hdr_profile_switch", control_type::BOOLEAN, control_applies::NOW},
 		{"hdr_profile", control_type::INTEGER, control_applies::NOW, 0, 1000},
 		{"sdr_profile", control_type::INTEGER, control_applies::NOW, 0, 1000},
+		{"atmos_speaker_layout", control_type::INTEGER, control_applies::NOW, 71, 714, speakerLayoutOptions},
+		{"atmos_test_tones", control_type::BOOLEAN, control_applies::NOW},
 		{"high_thread_priority", control_type::BOOLEAN, control_applies::NEXT_START},
 		{"audio_capture", control_type::BOOLEAN, control_applies::NEXT_LOAD},
 		{"metrics_enabled", control_type::BOOLEAN, control_applies::NEXT_LOAD},
@@ -150,6 +156,12 @@ namespace
 		{
 			w.key("min").value(def.min);
 			w.key("max").value(def.max);
+		}
+		if (!def.options.empty())
+		{
+			w.key("options").begin_array();
+			for (const auto o : def.options) w.value(o);
+			w.end_array();
 		}
 		w.key("applies").value(to_string(def.applies));
 		w.key("pending_reload").value(target.ControlPending(def));
@@ -249,6 +261,12 @@ std::optional<control_value> to_control_value(const control_def& def, const web_
 			if (i < def.min || i > def.max)
 			{
 				error = std::format("{} must be between {} and {}", def.name, def.min, def.max);
+				return std::nullopt;
+			}
+			if (!def.options.empty() && std::ranges::find(def.options, i) == def.options.end())
+			{
+				error = std::format("{} must be one of", def.name);
+				for (const auto o : def.options) error += std::format(" {}", o);
 				return std::nullopt;
 			}
 			return i;
@@ -622,7 +640,7 @@ http_response web_api::Handle(const http_request& request) const
 	if (resource.starts_with("controls/"))
 	{
 		const auto* def = find_control(resource.substr(9));
-		if (def == nullptr)
+		if (def == nullptr || !reg->target->HasControl(*def))
 		{
 			return json_error(404, "unknown_control", "No such control");
 		}
@@ -639,6 +657,7 @@ http_response web_api::Controls(web_registration& reg)
 	w.key("controls").begin_array();
 	for (const auto& def : web_controls())
 	{
+		if (!reg.target->HasControl(def)) continue;
 		w.begin_object();
 		write_control(w, def, *reg.target);
 		w.end_object();

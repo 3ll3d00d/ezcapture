@@ -74,6 +74,8 @@ public:
 
 	const GUID& GetPropertyPageClsid() const override { return CLSID_MWCAPTURE_PROPS; }
 
+	bool DecodesAtmos() const override { return true; }
+
 	// web API
 	std::string GetWebId() const override;
 	std::string GetWebName() const override;

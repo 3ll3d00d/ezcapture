@@ -489,7 +489,7 @@ Experimental, Magewell Pro only. A Magewell Pro card delivers no audio for HDMI 
   | 7.1.4 | FL FR FC LFE BL BR SL SR TFL TFR TBL TBR |
 
   Only choose 5.1.4 or 7.1.4 if the player and the audio device can play 10 or 12 channels of PCM, HDMI carries 8. LAV Audio accepts them whatever comes after it and then mixes them down itself, which can lose the height channels completely. Use `Test tones` to check that every channel is heard. 7.1 is used instead only if the filter connected directly to this one refuses the channels, the log then says `channels refused`.
-* `Test tones` replaces the decoded audio with a tone from each of those channels in turn, a second for each, to check that they all reach the right speaker. It only works while Atmos is being decoded and is off again when the filter is next loaded.
+* `Test tones` replaces the decoded audio with a tone from each of those channels in turn, a second for each, to check that they all reach the right speaker. It only works while Atmos is being decoded and is off again when the filter is next loaded. Both settings can also be changed through the [web API](docs/homeassistant.md#controls).
 * MAT that holds TrueHD is still sent as TrueHD.
 
 ## Logging

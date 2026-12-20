@@ -69,6 +69,9 @@ struct status_controls
 	DWORD sdrProfile{0};
 	bool highThreadPriority{false};
 	bool audioCapture{false};
+	// not set if the filter does not decode Atmos
+	std::optional<DWORD> atmosSpeakerLayout;
+	std::optional<bool> atmosTestTones;
 	bool metricsEnabled{false};
 	std::string metricsBindAddress;
 	DWORD metricsPort{0};
@@ -121,6 +124,7 @@ public:
 
 	// true when a setting has changed that only applies when the filter is next loaded
 	void SetPendingReload(bool pending);
+	void SetAtmosControls(DWORD speakerLayout, bool testTones);
 
 	// changes every time anything does, for use as an ETag
 	uint64_t Version() const;

@@ -80,6 +80,8 @@ over 4 KB) or `500` (the setting could not be saved).
 | `hdr_profile_switch` | boolean | | now |
 | `hdr_profile` | integer | 0 to 1000, the JRiver JRVR profile id | now |
 | `sdr_profile` | integer | 0 to 1000 | now |
+| `atmos_speaker_layout` | integer | 71, 514 or 714 for 7.1, 5.1.4 or 7.1.4 | now |
+| `atmos_test_tones` | boolean | | now, off again when the filter is next loaded |
 | `high_thread_priority` | boolean | | when playback next starts |
 | `audio_capture` | boolean | | when the filter is next loaded |
 | `metrics_enabled` | boolean | | when the filter is next loaded |
@@ -91,6 +93,10 @@ Each control reads and returns:
 ```json
 {"name": "hdr_profile", "type": "integer", "value": 3, "min": 0, "max": 1000, "applies": "now", "pending_reload": false}
 ```
+
+A control that only takes certain values also has them as `options`. The `atmos_` controls are for mwcapture only, see
+[HBR audio through an HDMI matrix](../README.md#hbr-audio-through-an-hdmi-matrix). The tones replace the audio while Atmos is being
+decoded, at other times nothing is heard from them.
 
 `applies` is `now`, `next_start` or `next_load`. `pending_reload` is `true` when a `next_load` control has been
 changed since the filter was loaded. `GET .../controls` also returns `pending_reload` for all of them together,
@@ -169,6 +175,8 @@ template:
           - hdr_profile_switch
           - hdr_profile
           - sdr_profile
+          - atmos_speaker_layout
+          - atmos_test_tones
           - high_thread_priority
           - audio_capture
 ```
@@ -796,7 +804,8 @@ last metrics window. The stages depend on the card and the pixel format, so look
 ### `controls` and `metrics`
 
 `controls` holds the property page settings: `refresh_rate_switch`, `hdr_profile_switch`, `hdr_profile`,
-`sdr_profile`, `high_thread_priority`, `audio_capture`, `metrics_enabled`, and `pending_reload` (see
+`sdr_profile`, `atmos_speaker_layout`, `atmos_test_tones` (both `null` if the filter does not decode Atmos), `high_thread_priority`,
+`audio_capture`, `metrics_enabled`, and `pending_reload` (see
 [Controls](#controls)).
 
 `metrics` holds the Prometheus settings: `enabled`, `bind_address`, `port`, `status_text`.

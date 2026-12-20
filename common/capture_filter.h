@@ -241,6 +241,8 @@ public:
 
 	speaker_layout SpeakerLayout() const { return static_cast<speaker_layout>(mSpeakerLayout.load()); }
 	bool SpeakerTest() const { return mSpeakerTest; }
+	// true if the two above do anything
+	virtual bool DecodesAtmos() const { return false; }
 
 	// the peak to describe HDR with when the signal does not say what it is
 	double AssumedPeakNits() const { return static_cast<double>(mAssumedPeakNits.load()); }
@@ -583,6 +585,11 @@ protected:
 		bool SetControl(const control_def& def, const control_value& value) override
 		{
 			return filter->SetWebControl(def, value);
+		}
+
+		bool HasControl(const control_def& def) const override
+		{
+			return !def.name.starts_with("atmos_") || filter->DecodesAtmos();
 		}
 
 		bool ControlPending(const control_def& def) const override { return filter->WebControlPending(def); }

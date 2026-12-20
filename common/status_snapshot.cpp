@@ -382,6 +382,17 @@ void status_snapshot::SetRunState(filter_run_state state)
 	}
 }
 
+void status_snapshot::SetAtmosControls(DWORD speakerLayout, bool testTones)
+{
+	std::lock_guard lock{mLock};
+	if (mControls.atmosSpeakerLayout != speakerLayout || mControls.atmosTestTones != testTones)
+	{
+		mControls.atmosSpeakerLayout = speakerLayout;
+		mControls.atmosTestTones = testTones;
+		Changed();
+	}
+}
+
 void status_snapshot::SetPendingReload(bool pending)
 {
 	std::lock_guard lock{mLock};
@@ -708,6 +719,8 @@ std::string status_snapshot::ToJson(const std::string& id, const std::string& na
 	w.key("hdr_profile_switch").value(controls.hdrProfileSwitch);
 	w.key("hdr_profile").value(static_cast<uint64_t>(controls.hdrProfile));
 	w.key("sdr_profile").value(static_cast<uint64_t>(controls.sdrProfile));
+	w.key("atmos_speaker_layout").value(controls.atmosSpeakerLayout);
+	w.key("atmos_test_tones").value(controls.atmosTestTones);
 	w.key("high_thread_priority").value(controls.highThreadPriority);
 	w.key("audio_capture").value(controls.audioCapture);
 	w.key("metrics_enabled").value(controls.metricsEnabled);
