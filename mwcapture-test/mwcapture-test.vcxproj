@@ -178,6 +178,7 @@
     <ClCompile Include="dv_tunnel_test.cpp" />
     <ClCompile Include="hbr_test.cpp" />
     <ClCompile Include="mat_pcm_test.cpp" />
+    <ClCompile Include="audio_frame_report_test.cpp" />
     <ClCompile Include="test.cpp" />
     <ClCompile Include="web_api_test.cpp" />
   </ItemGroup>

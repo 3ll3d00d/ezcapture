@@ -27,6 +27,7 @@
 #include "hbr_line_decoder.h"
 #include "hbr_status_tracker.h"
 #include "mat_pcm_decoder.h"
+#include "audio_frame_report.h"
 
 /**
  * An audio stream flowing from the capture device to an output pin.
@@ -134,6 +135,12 @@ protected:
 	int mMatBursts{0};
 	uint32_t mMatUnusedFields{0};
 	void LogMatStats();
+	#ifndef NO_LOGGING
+	// what the card provides, to the log
+	void ReportFrame(bool notified);
+	audio_frame_report mFrameReport;
+	MWCAP_AUDIO_SIGNAL_STATUS mReportedStatus{};
+	#endif
 	// the player would not take this layout so 7.1 is used until another is chosen, 7.1 for none
 	speaker_layout mRefusedLayout{SPEAKERS_7_1};
 	// what the card reports, LoadSignal can replace wChannelValid

@@ -699,6 +699,10 @@ HRESULT magewell_audio_capture_pin::GetDeliveryBuffer(IMediaSample** ppSample, R
 
 						memcpy(mFrameBuffer, mAudioSignal.frameInfo.adwSamples, maxFrameLengthInBytes);
 
+						#ifndef NO_LOGGING
+						ReportFrame(frameNotified);
+						#endif
+
 						GetReferenceTime(&now);
 						mFrameTs.snap(now, READ);
 					}
@@ -1357,6 +1361,43 @@ bool magewell_audio_capture_pin::OnBitstreamParsed(HRESULT res, audio_format* ne
 	if (S_PARTIAL_DATABURST == res) mDataBurstFrameCount++;
 	return false;
 }
+
+#ifndef NO_LOGGING
+void magewell_audio_capture_pin::ReportFrame(bool notified)
+{
+	const auto& st = mAudioSignal.signalStatus;
+	const auto& fi = mAudioSignal.frameInfo;
+	if (st.bLPCM != mReportedStatus.bLPCM || st.cBitsPerSample != mReportedStatus.cBitsPerSample
+		|| st.dwSampleRate != mReportedStatus.dwSampleRate || st.wChannelValid != mReportedStatus.wChannelValid)
+	{
+		mReportedStatus = st;
+		mFrameReport.Reset();
+	}
+	static_assert(audio_frame_report::samples == MWCAP_AUDIO_SAMPLES_PER_FRAME);
+	static_assert(audio_frame_report::slots == MWCAP_AUDIO_MAX_NUM_CHANNELS);
+	static_assert(sizeof(DWORD) == sizeof(uint32_t));
+	const auto report = mFrameReport.Add(reinterpret_cast<const uint32_t*>(fi.adwSamples), fi.iFrame, fi.llTimestamp,
+	                                     fi.cFrameCount, notified);
+	if (!report)
+	{
+		return;
+	}
+	std::string channelStatus;
+	for (size_t i = 0; i < 5; ++i)
+	{
+		channelStatus += std::format("{:02x} ", st.channelStatus.abyData[i]);
+	}
+	const auto& ai = mAudioSignal.audioInfo;
+	LOG_INFO(mLogData.logger,
+	         "[{}] Audio from the card: lpcm {} bits {} fs {} channels {:#x} status valid {} [{}] infoframe coding {} "
+	         "channels {} size {} allocation {:#04x} sent as {} {} bit, sync {:#x} flags {:#x}, {}",
+	         mLogData.prefix, static_cast<int>(st.bLPCM), static_cast<int>(st.cBitsPerSample), st.dwSampleRate,
+	         static_cast<int>(st.wChannelValid), static_cast<int>(st.bChannelStatusValid), channelStatus,
+	         static_cast<int>(ai.byAudioCodingType), static_cast<int>(ai.byChannelCount) + 1,
+	         static_cast<int>(ai.bySampleSize), static_cast<int>(ai.byChannelAllocation),
+	         codecNames[mAudioFormat.codec], static_cast<int>(mAudioFormat.bitDepth), fi.dwSyncCode, fi.dwFlags, *report);
+}
+#endif
 
 void magewell_audio_capture_pin::LogMatStats()
 {

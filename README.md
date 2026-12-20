@@ -498,6 +498,8 @@ The with-logging variants writes information to a log file which can be found in
 
 Frame timing statistics are captured to csv files in the same directory (`MagewellTrace_audio_latency_YYYYMMSS.csv` or `BlackmagicTrace_audio_latency_YYYYMMSS.csv`).
 
+With a Magewell Pro or Eco card the log also has `Audio from the card` lines, which describe the format and layout of the audio the card provides. They help to explain noise or missing sound and do not contain any audio.
+
 ## Prometheus Metrics
 
 Every variant (not just the with-logging ones) can publish its frame timing statistics and a description of the current signal on an HTTP endpoint which [Prometheus](https://prometheus.io/) can scrape. This is off by default.
