@@ -180,6 +180,21 @@ HRESULT CSignalInfoProp::OnApplyChanges()
 			hrSpeakers = mSignalInfo->SetSpeakerLayout(speakerLayouts[idx].id);
 		}
 		mSignalInfo->SetSpeakerTestEnabled(SendDlgItemMessage(m_Dlg, IDC_SPEAKER_TEST, BM_GETCHECK, 0, 0) == BST_CHECKED);
+		SendDlgItemMessage(m_Dlg, IDC_TONE_LEVEL, WM_GETTEXT, 16, reinterpret_cast<LPARAM>(&b1));
+		const auto level = _wtoi(b1);
+		SendDlgItemMessage(m_Dlg, IDC_TONE_SECONDS, WM_GETTEXT, 16, reinterpret_cast<LPARAM>(&b1));
+		if (const auto hrTone = mSignalInfo->SetSpeakerTestTone(level, _wtoi(b1)); hrTone == E_INVALIDARG)
+		{
+			WCHAR msg[128];
+			_snwprintf_s(msg, _TRUNCATE, L"The test tones must be %d to %d dB and %u to %u seconds", minToneLevel,
+			             maxToneLevel, minToneSeconds, maxToneSeconds);
+			MessageBoxW(m_Dlg, msg, L"Test Tones", MB_OK | MB_ICONWARNING);
+			hrSpeakers = hrTone;
+		}
+		else if (hrTone != S_OK)
+		{
+			hrSpeakers = hrTone;
+		}
 	}
 
 	bool enableMetrics = static_cast<bool>(SendDlgItemMessage(m_Dlg, IDC_ENABLE_METRICS, BM_GETCHECK, 0, 0));
@@ -356,6 +371,21 @@ INT_PTR CSignalInfoProp::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, L
 		{
 			SetDirty();
 			return TRUE;
+		}
+		if ((LOWORD(wParam) == IDC_TONE_LEVEL || LOWORD(wParam) == IDC_TONE_SECONDS) && HIWORD(wParam) == EN_CHANGE)
+		{
+			WCHAR b1[16];
+			SendDlgItemMessage(m_Dlg, LOWORD(wParam), WM_GETTEXT, 16, reinterpret_cast<LPARAM>(&b1));
+			int level;
+			DWORD seconds;
+			mSignalInfo->GetSpeakerTestTone(&level, &seconds);
+			// validated on apply as a partly typed value is out of range
+			if (_wtoi(b1) != (LOWORD(wParam) == IDC_TONE_LEVEL ? level : static_cast<int>(seconds)))
+			{
+				SetDirty();
+				return TRUE;
+			}
+			return FALSE;
 		}
 		if (LOWORD(wParam) == IDC_ENABLE_AUDIO && HIWORD(wParam) == BN_CLICKED)
 		{
@@ -1231,6 +1261,14 @@ HRESULT CSignalInfoProp::ReloadControls(const bool& rateEnabled, const bool& pro
 		if (bool test; SUCCEEDED(mSignalInfo->IsSpeakerTestEnabled(&test)))
 		{
 			SendDlgItemMessage(m_Dlg, IDC_SPEAKER_TEST, BM_SETCHECK, test, 0);
+		}
+		int level;
+		if (DWORD seconds; SUCCEEDED(mSignalInfo->GetSpeakerTestTone(&level, &seconds)))
+		{
+			_snwprintf_s(buffer, _TRUNCATE, L"%d", level);
+			SendDlgItemMessage(m_Dlg, IDC_TONE_LEVEL, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
+			_snwprintf_s(buffer, _TRUNCATE, L"%u", seconds);
+			SendDlgItemMessage(m_Dlg, IDC_TONE_SECONDS, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(buffer));
 		}
 	}
 

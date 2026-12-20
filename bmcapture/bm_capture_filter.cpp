@@ -1636,6 +1636,7 @@ HRESULT blackmagic_capture_filter::QueryInterface(const IID& riid, void** ppvObj
 
 void blackmagic_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mVideoInputStatus.inX = vs->cx;
 	mVideoInputStatus.inY = vs->cy;
 	mVideoInputStatus.inAspectX = vs->aspectX;
@@ -1652,7 +1653,6 @@ void blackmagic_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 
 	PublishVideoSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mVideoInputStatus);
@@ -1661,6 +1661,7 @@ void blackmagic_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 
 void blackmagic_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mAudioInputStatus.audioInStatus = true;
 	mAudioInputStatus.audioInIsPcm = true;
 	mAudioInputStatus.audioInBitDepth = as->bitDepth;
@@ -1671,7 +1672,6 @@ void blackmagic_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 
 	PublishAudioSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mAudioInputStatus);
@@ -1680,6 +1680,7 @@ void blackmagic_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 
 void blackmagic_capture_filter::OnDeviceUpdated()
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	auto prev = mDeviceStatus.deviceDesc;
 	mDeviceStatus.deviceDesc = std::format("{0} [{1}.{2}.{3}]", mDeviceInfo.name, mDeviceInfo.apiVersion[0],
 	                                       mDeviceInfo.apiVersion[1], mDeviceInfo.apiVersion[2]);
@@ -1695,7 +1696,6 @@ void blackmagic_capture_filter::OnDeviceUpdated()
 	}
 	#endif
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mDeviceStatus);

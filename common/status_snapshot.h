@@ -72,6 +72,8 @@ struct status_controls
 	// not set if the filter does not decode Atmos
 	std::optional<DWORD> atmosSpeakerLayout;
 	std::optional<bool> atmosTestTones;
+	std::optional<int> atmosToneLevel;
+	std::optional<DWORD> atmosToneSeconds;
 	bool metricsEnabled{false};
 	std::string metricsBindAddress;
 	DWORD metricsPort{0};
@@ -124,7 +126,7 @@ public:
 
 	// true when a setting has changed that only applies when the filter is next loaded
 	void SetPendingReload(bool pending);
-	void SetAtmosControls(DWORD speakerLayout, bool testTones);
+	void SetAtmosControls(DWORD speakerLayout, bool testTones, int toneLevel, DWORD toneSeconds);
 
 	// changes every time anything does, for use as an ETag
 	uint64_t Version() const;

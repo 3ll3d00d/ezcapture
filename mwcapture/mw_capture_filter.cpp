@@ -563,6 +563,7 @@ void magewell_capture_filter::SnapHardwareDetails()
 
 void magewell_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mVideoInputStatus.inX = vs->signalStatus.cx;
 	mVideoInputStatus.inY = vs->signalStatus.cy;
 	mVideoInputStatus.inAspectX = vs->signalStatus.nAspectX;
@@ -664,7 +665,6 @@ void magewell_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 
 	PublishVideoSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mVideoInputStatus);
@@ -673,6 +673,7 @@ void magewell_capture_filter::OnVideoSignalLoaded(video_signal* vs)
 
 void magewell_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	// TODO always false, is it a bug in SDK?
 	// mStatusInfo.audioInStatus = as->signalStatus.bChannelStatusValid;
 	mAudioInputStatus.audioInStatus = as->signalStatus.cBitsPerSample > 0;
@@ -685,7 +686,6 @@ void magewell_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 
 	PublishAudioSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mAudioInputStatus);
@@ -694,6 +694,7 @@ void magewell_capture_filter::OnAudioSignalLoaded(audio_signal* as)
 
 void magewell_capture_filter::OnHbrStateChanged(hbr_audio_state state, uint32_t attempt, audio_signal* as)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mAudioInputStatus.hbrState = state;
 	mAudioInputStatus.hbrAttempt = attempt;
 	OnAudioSignalLoaded(as);
@@ -701,6 +702,7 @@ void magewell_capture_filter::OnHbrStateChanged(hbr_audio_state state, uint32_t 
 
 void magewell_capture_filter::OnDeviceUpdated()
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	auto oldDesc = mDeviceStatus.deviceDesc;
 
 	mDeviceStatus.deviceDesc = devicetype_to_name(mDeviceInfo.deviceType);
@@ -729,7 +731,6 @@ void magewell_capture_filter::OnDeviceUpdated()
 	}
 	#endif
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mDeviceStatus);

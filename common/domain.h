@@ -446,6 +446,19 @@ inline constexpr speaker_layout_def speakerLayouts[]{
 	{SPEAKERS_7_1_4, "7.1.4", "7.1.4", 0x2D63F, 12},
 };
 
+// the test tones, in dBFS and in seconds for each channel
+inline constexpr int defaultToneLevel = -30;
+inline constexpr int minToneLevel = -60;
+inline constexpr int maxToneLevel = -10;
+inline constexpr DWORD defaultToneSeconds = 3;
+inline constexpr DWORD minToneSeconds = 1;
+inline constexpr DWORD maxToneSeconds = 30;
+
+constexpr bool isValidTone(int level, DWORD seconds)
+{
+	return level >= minToneLevel && level <= maxToneLevel && seconds >= minToneSeconds && seconds <= maxToneSeconds;
+}
+
 // nullptr if there is no such layout
 inline const speaker_layout_def* findSpeakerLayout(DWORD id)
 {

@@ -265,6 +265,20 @@ capture_filter::capture_filter(LPCTSTR pName, LPUNKNOWN punk, HRESULT* phr, CLSI
 				mSpeakerLayout = res.GetValue();
 			}
 		}
+		if (auto res = key.TryGetDwordValue(toneLevelRegKey))
+		{
+			if (const auto level = -static_cast<int64_t>(res.GetValue()); level >= minToneLevel && level <= maxToneLevel)
+			{
+				mToneLevel = static_cast<int>(level);
+			}
+		}
+		if (auto res = key.TryGetDwordValue(toneSecondsRegKey))
+		{
+			if (isValidTone(defaultToneLevel, res.GetValue()))
+			{
+				mToneSeconds = res.GetValue();
+			}
+		}
 		if (auto res = key.TryGetDwordValue(metricsEnabledRegKey))
 		{
 			mMetricsConfig.enabled = res.GetValue() == 1;
@@ -761,6 +775,27 @@ HRESULT capture_filter::SetSpeakerLayout(DWORD layout)
 	return E_FAIL;
 }
 
+HRESULT capture_filter::SetSpeakerTestTone(int level, DWORD seconds)
+{
+	if (!isValidTone(level, seconds))
+	{
+		return E_INVALIDARG;
+	}
+	std::lock_guard lock{mSettingsLock};
+	if (winreg::RegKey key{HKEY_CURRENT_USER, mRegKeyBase})
+	{
+		const auto levelSaved = key.TrySetDwordValue(toneLevelRegKey, static_cast<DWORD>(-level));
+		const auto secondsSaved = key.TrySetDwordValue(toneSecondsRegKey, seconds);
+		if (levelSaved && secondsSaved)
+		{
+			mToneLevel = level;
+			mToneSeconds = seconds;
+			return S_OK;
+		}
+	}
+	return E_FAIL;
+}
+
 HRESULT capture_filter::SetMetricsEnabled(bool enabled)
 {
 	std::lock_guard lock{mSettingsLock};
@@ -862,7 +897,7 @@ void capture_filter::StartWebApi()
 	mWeb = std::make_unique<web_adapter>(this);
 	// sends the snapshot everything so it is complete before the first request
 	SetStatusCallback(&mWeb->snapshot);
-	if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest);
+	if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest, mToneLevel, mToneSeconds);
 
 	std::string error;
 	mWebServer = web_server::Acquire(mWebConfig.bindAddress, mWebConfig.port, EZ_VERSION_STR, error);
@@ -953,7 +988,7 @@ void capture_filter::NotifyControls(bool includePage)
 	if (mWeb)
 	{
 		mWeb->snapshot.SetPendingReload(pending);
-		if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest);
+		if (DecodesAtmos()) mWeb->snapshot.SetAtmosControls(mSpeakerLayout, mSpeakerTest, mToneLevel, mToneSeconds);
 	}
 }
 
@@ -967,6 +1002,8 @@ control_value capture_filter::GetWebControl(const control_def& def) const
 	if (n == "sdr_profile") return static_cast<int64_t>(mSdrProfile);
 	if (n == "atmos_speaker_layout") return static_cast<int64_t>(mSpeakerLayout.load());
 	if (n == "atmos_test_tones") return mSpeakerTest.load();
+	if (n == "atmos_test_tone_level") return static_cast<int64_t>(mToneLevel.load());
+	if (n == "atmos_test_tone_seconds") return static_cast<int64_t>(mToneSeconds.load());
 	if (n == "high_thread_priority") return mHighThreadPriorityEnabled;
 	if (n == "audio_capture") return mAudioCaptureEnabled;
 	if (n == "metrics_enabled") return mMetricsConfig.enabled;
@@ -995,6 +1032,8 @@ bool capture_filter::SetWebControl(const control_def& def, const control_value& 
 		if (n == "hdr_profile") hr = SetHDRProfile(dw);
 		else if (n == "sdr_profile") hr = SetSDRProfile(dw);
 		else if (n == "atmos_speaker_layout") hr = SetSpeakerLayout(dw);
+		else if (n == "atmos_test_tone_level") hr = SetSpeakerTestTone(static_cast<int>(*i), mToneSeconds);
+		else if (n == "atmos_test_tone_seconds") hr = SetSpeakerTestTone(mToneLevel, dw);
 		else if (n == "metrics_port") hr = SetMetricsPort(dw);
 	}
 	else if (const auto* str = std::get_if<std::string>(&value))
@@ -1177,6 +1216,7 @@ STDMETHODIMP capture_filter::CreatePage(const GUID& guid, IPropertyPage** ppPage
 
 void capture_filter::OnModeUpdated(const mode_switch_result& result)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	switch (result.request)
 	{
 	case REFRESH_RATE:
@@ -1187,7 +1227,6 @@ void capture_filter::OnModeUpdated(const mode_switch_result& result)
 		break;
 	}
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mDisplayStatus);
@@ -1196,6 +1235,7 @@ void capture_filter::OnModeUpdated(const mode_switch_result& result)
 
 void capture_filter::OnVideoFormatLoaded(video_format* vf)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mVideoOutputStatus.outX = vf->cx;
 	mVideoOutputStatus.outY = vf->cy;
 	mVideoOutputStatus.outAspectX = vf->aspectX;
@@ -1306,7 +1346,6 @@ void capture_filter::OnVideoFormatLoaded(video_format* vf)
 	}
 	#endif
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mVideoOutputStatus);
@@ -1316,6 +1355,7 @@ void capture_filter::OnVideoFormatLoaded(video_format* vf)
 
 void capture_filter::OnHdrUpdated(MediaSideDataHDR* hdr, MediaSideDataHDRContentLightLevel* light)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	if (hdr == nullptr)
 	{
 		mHdrStatus.hdrOn = false;
@@ -1339,7 +1379,6 @@ void capture_filter::OnHdrUpdated(MediaSideDataHDR* hdr, MediaSideDataHDRContent
 
 	PublishVideoSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mHdrStatus);
@@ -1348,11 +1387,11 @@ void capture_filter::OnHdrUpdated(MediaSideDataHDR* hdr, MediaSideDataHDRContent
 
 void capture_filter::OnAudioFormatLoaded(audio_format* af)
 {
+	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	mAudioOutputStatus = to_output_status(*af);
 
 	PublishAudioSignalMetrics();
 
-	std::lock_guard infoCallbackLock{mInfoCallbackLock};
 	for (auto* cb : InfoCallbacks())
 	{
 		cb->Reload(&mAudioOutputStatus);

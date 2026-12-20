@@ -362,14 +362,14 @@ TEST(StatusSnapshot, Controls)
 	snap.ReloadMetricsControls(true, "0.0.0.0", 9464, "Serving");
 	const auto json = snap.ToJson("id", "name");
 	EXPECT_TRUE(has(json,
-		R"("controls":{"refresh_rate_switch":true,"hdr_profile_switch":false,"hdr_profile":3,"sdr_profile":1,"atmos_speaker_layout":null,"atmos_test_tones":null,"high_thread_priority":true,"audio_capture":false,"metrics_enabled":true,"pending_reload":false})"))
+		R"("controls":{"refresh_rate_switch":true,"hdr_profile_switch":false,"hdr_profile":3,"sdr_profile":1,"atmos_speaker_layout":null,"atmos_test_tones":null,"atmos_test_tone_level":null,"atmos_test_tone_seconds":null,"high_thread_priority":true,"audio_capture":false,"metrics_enabled":true,"pending_reload":false})"))
 		<< json;
 	uint64_t before = snap.Version();
-	snap.SetAtmosControls(514, true);
+	snap.SetAtmosControls(514, true, -30, 3);
 	EXPECT_NE(snap.Version(), before);
-	EXPECT_TRUE(has(snap.ToJson("id", "name"), R"("atmos_speaker_layout":514,"atmos_test_tones":true)"));
+	EXPECT_TRUE(has(snap.ToJson("id", "name"), R"("atmos_speaker_layout":514,"atmos_test_tones":true,"atmos_test_tone_level":-30,"atmos_test_tone_seconds":3)"));
 	before = snap.Version();
-	snap.SetAtmosControls(514, true);
+	snap.SetAtmosControls(514, true, -30, 3);
 	EXPECT_EQ(snap.Version(), before);
 	EXPECT_TRUE(has(json, R"("metrics":{"enabled":true,"bind_address":"0.0.0.0","port":9464,"status_text":"Serving"})"))
 		<< json;
@@ -387,6 +387,7 @@ namespace
 			{"refresh_rate_switch", true}, {"hdr_profile_switch", false}, {"hdr_profile", int64_t{3}},
 			{"sdr_profile", int64_t{1}}, {"high_thread_priority", true}, {"audio_capture", true},
 			{"atmos_speaker_layout", int64_t{71}}, {"atmos_test_tones", false},
+			{"atmos_test_tone_level", int64_t{-30}}, {"atmos_test_tone_seconds", int64_t{3}},
 			{"metrics_enabled", false}, {"metrics_port", int64_t{9464}},
 			{"metrics_bind_address", std::string{"127.0.0.1"}}
 		};
@@ -813,6 +814,17 @@ TEST(WebControls, AtmosSpeakers)
 	EXPECT_TRUE(has(r.body, "atmos_speaker_layout must be one of 71 514 714")) << r.body;
 	EXPECT_EQ(target.values["atmos_speaker_layout"], control_value{int64_t{714}});
 
+	EXPECT_EQ(convert("atmos_test_tone_level", "-45"), control_value{int64_t{-45}});
+	EXPECT_EQ(convert("atmos_test_tone_level", R"("-60")"), control_value{int64_t{-60}});
+	EXPECT_EQ(convert("atmos_test_tone_seconds", "30"), control_value{int64_t{30}});
+	for (const auto* bad : {"-9", "0", "30", "-61"}) EXPECT_EQ(convert("atmos_test_tone_level", bad), rejected) << bad;
+	for (const auto* bad : {"0", "31", "-1"}) EXPECT_EQ(convert("atmos_test_tone_seconds", bad), rejected) << bad;
+	// the same limits as the filter
+	EXPECT_EQ(find_control("atmos_test_tone_level")->min, minToneLevel);
+	EXPECT_EQ(find_control("atmos_test_tone_level")->max, maxToneLevel);
+	EXPECT_EQ(find_control("atmos_test_tone_seconds")->min, minToneSeconds);
+	EXPECT_EQ(find_control("atmos_test_tone_seconds")->max, maxToneSeconds);
+
 	// a filter that does not decode it
 	target.atmos = false;
 	EXPECT_FALSE(has(api.Handle(get("/api/v1/filters/default/controls")).body, "atmos_"));
@@ -889,7 +901,7 @@ TEST(WebServer, DISABLED_ServeForPageDevelopment)
 	target.snap.Reload(&f.ain);
 	target.snap.Reload(&f.aout);
 	target.snap.ReloadControls(true, false, 3, 1, true, true);
-	target.snap.SetAtmosControls(514, true);
+	target.snap.SetAtmosControls(514, true, -30, 3);
 	target.snap.ReloadMetricsControls(false, "127.0.0.1", 9464, "Disabled");
 	target.snap.SetRunState(filter_run_state::RUNNING);
 	auto reg = server->Api().Register(&target, "magewell-dev", "Magewell Pro Capture", token);

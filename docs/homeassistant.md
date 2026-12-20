@@ -82,6 +82,8 @@ over 4 KB) or `500` (the setting could not be saved).
 | `sdr_profile` | integer | 0 to 1000 | now |
 | `atmos_speaker_layout` | integer | 71, 514 or 714 for 7.1, 5.1.4 or 7.1.4 | now |
 | `atmos_test_tones` | boolean | | now, off again when the filter is next loaded |
+| `atmos_test_tone_level` | integer | -60 to -10 dBFS, -30 if never set | now |
+| `atmos_test_tone_seconds` | integer | 1 to 30 seconds for each channel, 3 if never set | now |
 | `high_thread_priority` | boolean | | when playback next starts |
 | `audio_capture` | boolean | | when the filter is next loaded |
 | `metrics_enabled` | boolean | | when the filter is next loaded |
@@ -177,6 +179,8 @@ template:
           - sdr_profile
           - atmos_speaker_layout
           - atmos_test_tones
+          - atmos_test_tone_level
+          - atmos_test_tone_seconds
           - high_thread_priority
           - audio_capture
 ```
@@ -804,7 +808,8 @@ last metrics window. The stages depend on the card and the pixel format, so look
 ### `controls` and `metrics`
 
 `controls` holds the property page settings: `refresh_rate_switch`, `hdr_profile_switch`, `hdr_profile`,
-`sdr_profile`, `atmos_speaker_layout`, `atmos_test_tones` (both `null` if the filter does not decode Atmos), `high_thread_priority`,
+`sdr_profile`, `atmos_speaker_layout`, `atmos_test_tones`,
+`atmos_test_tone_level`, `atmos_test_tone_seconds` (all `null` if the filter does not decode Atmos), `high_thread_priority`,
 `audio_capture`, `metrics_enabled`, and `pending_reload` (see
 [Controls](#controls)).
 

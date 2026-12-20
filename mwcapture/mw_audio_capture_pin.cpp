@@ -1444,7 +1444,7 @@ bool magewell_audio_capture_pin::DecodeMatPcm(audio_format* newAudioFormat)
 	}
 	const auto& layout = *findSpeakerLayout(wantedLayout == mRefusedLayout ? SPEAKERS_7_1 : wantedLayout);
 	mMatDecoder.SetLayout(layout.id);
-	mMatDecoder.SetTestTones(mFilter->SpeakerTest());
+	mMatDecoder.SetTestTones(mFilter->SpeakerTest(), mFilter->ToneLevel(), mFilter->ToneSeconds());
 	if (!mMatDecoder.Decode(mParser.Payload(), mParser.PayloadSize()))
 	{
 		if (mAudioFormat.matSamples == 0 && iec61937_parser::HasTrueHdSync(mParser.Payload(), mParser.PayloadSize()))

@@ -543,11 +543,18 @@ public:
 	}
 
 	// play a tone from each output channel in turn instead of the audio
-	void SetTestTones(bool enabled)
+	/**
+	 * @param level the peak in dBFS, a change is faded in.
+	 * @param seconds how long each channel plays for, half a second of silence follows.
+	 */
+	void SetTestTones(bool enabled, int level = defaultToneLevel, int seconds = defaultToneSeconds)
 	{
-		if (enabled && !mTones) mToneSample = 0;
+		mToneTarget = 32768.0f * std::pow(10.0f, static_cast<float>(level) / 20.0f);
+		mToneLength = seconds * sample_rate;
+		if (enabled && !mTones) RestartTones();
 		mTones = enabled;
 	}
+
 
 	// forget the positions and everything that carries over from one burst to the next
 	void Reset()
@@ -557,7 +564,7 @@ public:
 		mPending.clear();
 		mRampLeft = 0;
 		mStarted = false;
-		mToneSample = 0;
+		RestartTones();
 		mLimiter.Reset();
 		for (auto& d : mDelay) d.fill(0.0f);
 		mDelayPos = 0;
@@ -835,32 +842,42 @@ private:
 
 	bool HasOutput(int channel) const { return findSpeakerLayout(mLayout)->channelMask >> output_bits[channel] & 1; }
 
-	// half a second of tone and half a second of nothing from each, low for the LFE
+	void RestartTones()
+	{
+		mToneChannel = 0;
+		mToneSample = 0;
+		mToneFade = 0.0f;
+		mToneLevel = mToneTarget;
+	}
+
+	// a tone from each channel in turn with a gap between them, low for the LFE
 	void RenderTones()
 	{
-		constexpr auto slot = sample_rate;
-		constexpr auto length = slot / 2;
-		constexpr auto fade = 480;
-		constexpr auto level = 3276.7f; // -20 dBFS
-		const auto channels = OutputChannels();
+		constexpr auto gap = sample_rate / 2;
+		constexpr auto fade = 1.0f / 480;
 		for (auto& m : mMix) m.fill(0.0f);
 		for (auto i = 0; i < mat_pcm::half_samples; ++i)
 		{
-			const auto at = mToneSample % slot;
-			if (at < length)
+			auto channel = 0;
+			for (auto n = mToneChannel; channel < max_output_channels - 1; ++channel)
 			{
-				auto channel = 0;
-				for (auto n = mToneSample / slot; channel < max_output_channels - 1; ++channel)
-				{
-					if (HasOutput(channel) && n-- == 0) break;
-				}
-				const auto frequency = channel == SUB ? 50.0f : 500.0f;
-				const auto shape = std::min({1.0f, static_cast<float>(at) / fade, static_cast<float>(length - at) / fade});
-				mMix[channel][i] = level * shape * std::sin(6.2831853f * frequency * static_cast<float>(at) / sample_rate);
+				if (HasOutput(channel) && n-- == 0) break;
 			}
-			mToneSample = (mToneSample + 1) % (slot * channels);
+			mToneFade = std::clamp(mToneFade + (mToneSample < mToneLength ? fade : -fade), 0.0f, 1.0f);
+			mToneLevel += (mToneTarget - mToneLevel) * fade;
+			// both frequencies fit a whole number of times in a second, so that the sine stays accurate for long tones
+			const auto frequency = channel == SUB ? 50.0f : 500.0f;
+			const auto at = static_cast<float>(mToneSample % sample_rate) / sample_rate;
+			mMix[channel][i] = mToneLevel * mToneFade * std::sin(6.2831853f * frequency * at);
+			// the length can be made shorter while it plays, so wait for it to fade
+			if (++mToneSample >= mToneLength + gap && mToneFade <= 0.0f)
+			{
+				mToneSample = 0;
+				mToneChannel = (mToneChannel + 1) % OutputChannels();
+			}
 		}
 	}
+
 
 	static void ReadSamples(const audio_block& b, channel& ch, std::array<float, mat_pcm::half_samples>& out)
 	{
@@ -947,6 +964,11 @@ private:
 	speaker_layout mLayout{SPEAKERS_7_1};
 	bool mTones{false};
 	int mToneSample{0};
+	int mToneChannel{0};
+	int mToneLength{static_cast<int>(defaultToneSeconds) * sample_rate};
+	float mToneFade{0.0f};
+	float mToneLevel{0.0f};
+	float mToneTarget{0.0f};
 
 	std::vector<audio_block> mBlocks;
 	std::vector<uint8_t> mBed;

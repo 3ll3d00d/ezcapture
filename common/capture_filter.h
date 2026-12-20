@@ -49,6 +49,9 @@ inline constexpr auto audioCaptureEnabledRegKey = L"audioCaptureEnabled";
 inline constexpr auto assumeHdrEnabledRegKey = L"assumeHdrEnabled";
 inline constexpr auto assumedPeakNitsRegKey = L"assumedPeakNits";
 inline constexpr auto speakerLayoutRegKey = L"atmosSpeakerLayout";
+// in dB below full scale
+inline constexpr auto toneLevelRegKey = L"atmosTestToneLevel";
+inline constexpr auto toneSecondsRegKey = L"atmosTestToneSeconds";
 inline constexpr auto assumePqEnabledRegKey = L"assumePqEnabled";
 inline constexpr auto webEnabledRegKey = L"webEnabled";
 inline constexpr auto webPortRegKey = L"webPort";
@@ -239,6 +242,19 @@ public:
 		return S_OK;
 	}
 
+	STDMETHODIMP GetSpeakerTestTone(int* level, DWORD* seconds) override
+	{
+		CheckPointer(level, E_POINTER)
+		CheckPointer(seconds, E_POINTER)
+		*level = mToneLevel;
+		*seconds = mToneSeconds;
+		return S_OK;
+	}
+
+	STDMETHODIMP SetSpeakerTestTone(int level, DWORD seconds) override;
+
+	int ToneLevel() const { return mToneLevel; }
+	int ToneSeconds() const { return static_cast<int>(mToneSeconds.load()); }
 	speaker_layout SpeakerLayout() const { return static_cast<speaker_layout>(mSpeakerLayout.load()); }
 	bool SpeakerTest() const { return mSpeakerTest; }
 	// true if the two above do anything
@@ -334,8 +350,8 @@ public:
 
 	void OnDvStatusUpdated(const dv_status& status)
 	{
-		mDvStatus = status;
 		std::lock_guard infoCallbackLock{mInfoCallbackLock};
+		mDvStatus = status;
 		for (auto* cb : InfoCallbacks())
 		{
 			cb->Reload(&mDvStatus);
@@ -357,6 +373,7 @@ public:
 	// called each time the metrics window completes
 	void RecordVideoFrameLatency(const frame_metrics& metrics)
 	{
+		std::lock_guard infoCallbackLock{mInfoCallbackLock};
 		mMetrics.on_window(metric_stream::VIDEO, metrics);
 		const std::string src = "video";
 		CaptureLatency(metrics.m1, mVideoLatencyStats1, metrics.name1, src);
@@ -381,7 +398,6 @@ public:
 			CaptureLatency(metrics.m3, mVideoLatencyStats3, metrics.name3, src);
 		}
 
-		std::lock_guard infoCallbackLock{mInfoCallbackLock};
 		for (auto* cb : InfoCallbacks())
 		{
 			cb->ReloadV1(&mVideoLatencyStats1);
@@ -395,11 +411,11 @@ public:
 	// called each time the metrics window completes
 	void RecordAudioFrameLatency(const frame_metrics& metrics)
 	{
+		std::lock_guard infoCallbackLock{mInfoCallbackLock};
 		mMetrics.on_window(metric_stream::AUDIO, metrics);
 		const std::string src = "audio";
 		CaptureLatency(metrics.m1, mAudioLatencyStats1, metrics.name1, src);
 		CaptureLatency(metrics.m2, mAudioLatencyStats2, metrics.name2, src);
-		std::lock_guard infoCallbackLock{mInfoCallbackLock};
 		for (auto* cb : InfoCallbacks())
 		{
 			cb->ReloadA1(&mAudioLatencyStats1);
@@ -459,7 +475,8 @@ protected:
 	dv_status mDvStatus{};
 	// the property page and the status callback (the web API's snapshot), held while they are called so neither can
 	// be removed (and freed) mid call; the page only posts to its UI thread and the snapshot only copies the payload
-	// so the lock is never held for long
+	// so the lock is never held for long. Also taken before the statuses sent to them are changed, they hold strings and
+	// opening or applying the property page reads them all from another thread.
 	std::recursive_mutex mInfoCallbackLock;
 	ISignalInfoCB* mInfoCallback = nullptr;
 	ISignalInfoCB* mStatusCallback = nullptr;
@@ -543,6 +560,8 @@ protected:
 	std::atomic<DWORD> mAssumedPeakNits{defaultAssumedPeakNits};
 	std::atomic<DWORD> mSpeakerLayout{SPEAKERS_7_1};
 	std::atomic<bool> mSpeakerTest{false};
+	std::atomic<int> mToneLevel{defaultToneLevel};
+	std::atomic<DWORD> mToneSeconds{defaultToneSeconds};
 	metrics_config mMetricsConfig{};
 	std::string mMetricsStatus{"Disabled"};
 	capture_metrics mMetrics{};

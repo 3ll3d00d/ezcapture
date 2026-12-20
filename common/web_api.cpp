@@ -130,6 +130,8 @@ namespace
 		{"sdr_profile", control_type::INTEGER, control_applies::NOW, 0, 1000},
 		{"atmos_speaker_layout", control_type::INTEGER, control_applies::NOW, 71, 714, speakerLayoutOptions},
 		{"atmos_test_tones", control_type::BOOLEAN, control_applies::NOW},
+		{"atmos_test_tone_level", control_type::INTEGER, control_applies::NOW, -60, -10},
+		{"atmos_test_tone_seconds", control_type::INTEGER, control_applies::NOW, 1, 30},
 		{"high_thread_priority", control_type::BOOLEAN, control_applies::NEXT_START},
 		{"audio_capture", control_type::BOOLEAN, control_applies::NEXT_LOAD},
 		{"metrics_enabled", control_type::BOOLEAN, control_applies::NEXT_LOAD},

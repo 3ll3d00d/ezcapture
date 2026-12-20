@@ -94,6 +94,9 @@ interface __declspec(uuid("6A505550-28B2-4668-BC2C-461E75A63BC4")) ISignalInfo :
 	// play a tone from each of those speakers in turn instead of the audio
 	STDMETHOD(IsSpeakerTestEnabled)(bool* enabled) = 0;
 	STDMETHOD(SetSpeakerTestEnabled)(bool enabled) = 0;
+	// how loud it is in dBFS and for how many seconds each speaker plays
+	STDMETHOD(GetSpeakerTestTone)(int* level, DWORD* seconds) = 0;
+	STDMETHOD(SetSpeakerTestTone)(int level, DWORD seconds) = 0;
 	STDMETHOD(IsMetricsEnabled)(bool* enabled) = 0;
 	STDMETHOD(SetMetricsEnabled)(bool enabled) = 0;
 	STDMETHOD(GetMetricsPort)(DWORD* port) = 0;

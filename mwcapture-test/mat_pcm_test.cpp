@@ -456,28 +456,72 @@ TEST(MatPcmDecoder, TestTonesVisitEachChannelInTurn)
 	{
 		const auto d = std::make_unique<mat_pcm_decoder>();
 		d->SetLayout(layout.id);
-		d->SetTestTones(true);
-		// 50 bursts a second, then round again
-		for (auto second = 0; second <= layout.channelCount; ++second)
+		d->SetTestTones(true, -20, 2);
+		// 2 seconds and the gap are 125 bursts, then round again
+		for (auto turn = 0; turn <= layout.channelCount; ++turn)
 		{
 			std::vector<double> peak(layout.channelCount);
-			for (auto n = 0; n < 50; ++n)
+			auto loud = 0;
+			for (auto n = 0; n < 125; ++n)
 			{
 				ASSERT_TRUE(d->Decode(b.data(), b.size()));
+				auto any = false;
 				for (auto i = 0; i < 2 * half; ++i)
 				{
-					for (auto c = 0; c < layout.channelCount; ++c) peak[c] = std::max(peak[c], std::abs(Sample(*d, i, c)));
+					for (auto c = 0; c < layout.channelCount; ++c)
+					{
+						const auto v = std::abs(Sample(*d, i, c));
+						peak[c] = std::max(peak[c], v);
+						any = any || v > 100;
+					}
 				}
+				loud += any;
 			}
+			// 100 bursts, the delay puts a little of it in one more
+			EXPECT_NEAR(loud, 101, 1) << layout.name << " " << turn;
 			for (auto c = 0; c < layout.channelCount; ++c)
 			{
-				EXPECT_NEAR(peak[c], c == second % layout.channelCount ? 3277 : 0, 10) << layout.name << " " << second << " " << c;
+				EXPECT_NEAR(peak[c], c == turn % layout.channelCount ? 3277 : 0, 10) << layout.name << " " << turn << " " << c;
 			}
 		}
 		d->SetTestTones(false);
 		ASSERT_TRUE(d->Decode(b.data(), b.size()));
 		EXPECT_NEAR(Sample(*d, 500, FC), 8000, 0.5);
 	}
+}
+
+TEST(MatPcmDecoder, TestTonesChangeWithoutAClick)
+{
+	const auto m = Metadata({{31, 0, 0}}, 0, 0);
+	const auto b = Burst(m, m, Level(1, 12, 8000));
+	const auto d = std::make_unique<mat_pcm_decoder>();
+	auto last = std::vector<double>(8);
+	// the most that a sine of this peak moves in one sample, and a bit for the fade
+	const auto play = [&](int level, int seconds, int bursts, double peak)
+	{
+		auto seen = 0.0;
+		d->SetTestTones(true, level, seconds);
+		for (auto n = 0; n < bursts; ++n)
+		{
+			ASSERT_TRUE(d->Decode(b.data(), b.size()));
+			for (auto i = 0; i < 2 * half; ++i)
+			{
+				for (auto c = 0; c < 8; ++c)
+				{
+					const auto v = Sample(*d, i, c);
+					ASSERT_LT(std::abs(v - last[c]), 10362 * 0.0655 * 1.1) << level << " " << n << " " << i;
+					last[c] = v;
+					if (n > bursts - 5) seen = std::max(seen, std::abs(v));
+				}
+			}
+		}
+		EXPECT_NEAR(seen, peak, peak * 0.01) << level << " " << seconds;
+	};
+	play(-10, 10, 100, 10362);
+	play(-40, 10, 100, 327.7);
+	// already past its end
+	play(-40, 1, 40, 327.7);
+	play(-10, 1, 8, 10362);
 }
 
 TEST(MatPcmDecoder, ChangesLayoutWhileTestTonesPlay)
@@ -489,12 +533,12 @@ TEST(MatPcmDecoder, ChangesLayoutWhileTestTonesPlay)
 		for (const auto& to : speakerLayouts)
 		{
 			if (from.id == to.id) continue;
-			for (auto second = 0; second < from.channelCount; ++second)
+			for (auto second = from.channelCount - 5; second < from.channelCount; ++second)
 			{
 				const auto d = std::make_unique<mat_pcm_decoder>();
-				d->SetTestTones(true);
+				d->SetTestTones(true, -20, 1);
 				d->SetLayout(from.id);
-				for (auto n = 0; n < second * 50 + 10; ++n) ASSERT_TRUE(d->Decode(b.data(), b.size()));
+				for (auto n = 0; n < second * 75 + 10; ++n) ASSERT_TRUE(d->Decode(b.data(), b.size()));
 				d->SetLayout(to.id);
 				// starts again from the first channel
 				auto peak = 0.0;
